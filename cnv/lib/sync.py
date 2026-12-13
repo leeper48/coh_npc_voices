@@ -56,6 +56,7 @@ SHARED_FILES = (
     "gamerspeak.json",
     "elevenlabs_usage.json",
     "openai_usage.json",
+    "npc_groups_learned.json",
 )
 # entries of config.json that belong to one PC and are never shared
 LOCAL_CONFIG_KEYS = ("logdir", "clip_library_dir", "sync_dir")

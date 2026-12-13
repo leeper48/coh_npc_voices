@@ -182,7 +182,19 @@ def main():
     cursor_lock.start()
     sentinel.start()
 
-    while not EXIT:
+    # The window runs on Tk's own main loop, with this done every TICK_MS.
+    # (It used to be a loop of root.update() calls; a thread that needs the
+    # window, such as one setting up a new recording, then often failed
+    # with "main thread is not in main loop", and the line was lost.)
+    TICK_MS = 100
+    from cnv.lib import ui_thread
+
+    def tick():
+        nonlocal last_character_update
+        if EXIT:
+            return
+        # work the speech threads handed to the window's thread
+        ui_thread.pump()
         hotkey.check(root, mtv.tabdict['Character'].chatter.attach_if_not)
         # our primary event loop, these are queue messages that are instructing the UI process to do things.
         try:
@@ -226,18 +238,22 @@ def main():
                             log.info(f'auto_{value.lower()} is disabled')
 
         except Exception as err:
-            log.error(f"{err=}")
-            raise
+            # logged in full; the tick goes on, or nothing more would be handled
+            log.exception(f"{err=}")
 
-        if last_character_update:
-            elapsed = datetime.now() - last_character_update
-            if elapsed > update_frequency:
-                mtv.tabdict['Character'].set_progress_chart()
-                last_character_update = datetime.now()
+        try:
+            if last_character_update:
+                elapsed = datetime.now() - last_character_update
+                if elapsed > update_frequency:
+                    mtv.tabdict['Character'].set_progress_chart()
+                    last_character_update = datetime.now()
+        except Exception as err:
+            log.exception('Could not update the progress chart: %s', err)
 
-        root.update_idletasks()
-        root.update()
-        time.sleep(0.1)
+        root.after(TICK_MS, tick)
+
+    root.after(TICK_MS, tick)
+    root.mainloop()
 
     log.debug('main() END')
 

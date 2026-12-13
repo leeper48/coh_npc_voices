@@ -37,11 +37,11 @@ TOGGLE = "Speak Combat Lines"
 # no more than one combat line this often, from anyone
 EVERY_SECONDS = 0
 # the same enemy waits longer than that before speaking again
-SAME_ENEMY_SECONDS = 20
+SAME_ENEMY_SECONDS = 45
 # and when allowed, an enemy speaks only some of the time
 CHANCE = 1.0
 # a line, whoever says it, isn't heard again for this long
-LINE_REST_SECONDS = 20
+LINE_REST_SECONDS = 120
 # the start of the line the Voices tab previews a voice with
 SAMPLE_LINE = "I have no record of what"
 # what an enemy has recorded is looked up again after this long, to take in
@@ -87,6 +87,15 @@ def enemy_in(line):
         if match:
             return match.group("name").strip()
     return None
+
+
+# which group you're fighting: enemies hit, hitting you or defeated lately
+_FIGHTING = re.compile(
+    r"^(?:You hit (?P<a>.+?) with |(?P<b>[A-Z].+?) (?:HITS you|hits you|MISSES)|You have defeated (?P<c>.+?)\.?$)"
+)
+FIGHT_WINDOW_SECONDS = 180
+FIGHT_MIN_SEEN = 3
+FIGHT_MIN_SHARE = 0.6
 
 
 class CombatLines:
@@ -187,6 +196,31 @@ class CombatLines:
             log.debug("No player names: %s", err)
         self.known[None] = (self.now(), names)
         return names
+
+    def track_fight(self, log_line):
+        """Note the group of an enemy in this combat line, for current_group()."""
+        found = _FIGHTING.match(log_line.strip())
+        if not found:
+            return
+        name = (found.group("a") or found.group("b") or found.group("c") or "").strip()
+        data = settings.get_npc_data(name) if name else None
+        group = (data or {}).get("group_name")
+        if not group or group.startswith("("):
+            return
+        if not hasattr(self, "fight"):
+            self.fight = []
+        now = self.now()
+        self.fight.append((now, group))
+        self.fight = [(t, g) for t, g in self.fight if now - t <= FIGHT_WINDOW_SECONDS]
+
+    def current_group(self):
+        """The group you've mostly been fighting the last few minutes, or None."""
+        now = self.now()
+        recent = [g for t, g in getattr(self, "fight", []) if now - t <= FIGHT_WINDOW_SECONDS]
+        if len(recent) < FIGHT_MIN_SEEN:
+            return None
+        group = max(set(recent), key=recent.count)
+        return group if recent.count(group) / float(len(recent)) >= FIGHT_MIN_SHARE else None
 
     def death_call_for(self, log_line, hero_name=None):
         """

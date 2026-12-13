@@ -561,10 +561,65 @@ NPC_GROUP_EXTRAS = {
 }
 
 
+# Named villains the game data doesn't know ("Orestes") take the group of the
+# enemies being fought around them when they first speak: a mission boss
+# among Circle of Thorns speaks like the Circle.  Kept by name in this file
+# (shared between PCs), and set by cnv/chatlog/npc_chatter.py.
+LEARNED_GROUPS_FILE = "npc_groups_learned.json"
+_learned = {"mtime": None, "groups": {}}
+
+
+# Which unknown speakers take that group.  Civilians rescued in the same
+# fight speak too ("You're amazing!"), so a lone first name only does when it
+# talks like a villain; a rank or title ("Cuirasseur Surgeon") does unless it
+# talks like someone being rescued.
+VILLAIN_WORDS = re.compile(
+    r"\b(revenge|destroy\w*|doom\w*|die|perish|fools?|foolish|crush|kill|suffer|pay for"
+    r"|meddl\w*|interfer\w*|insolen\w*|how dare|puny|mortals?|my master|my plans?"
+    r"|paragon city|you will never|annihilat\w*|vengeance|tremble|bow before|kneel)\b", re.I)
+FRIENDLY_WORDS = re.compile(
+    r"\b(thanks?|thank you|grateful|amazing|glad|save[ds]?|rescued?|help|hero(es)?|escape"
+    r"|safe|madmen|please|owe you|follow you|lead the way)\b", re.I)
+
+
+def sounds_like_villain(speaker, line):
+    if FRIENDLY_WORDS.search(line or ""):
+        return False
+    return bool(VILLAIN_WORDS.search(line or "")) or len((speaker or "").split()) >= 2
+
+
+def learned_groups():
+    try:
+        mtime = os.path.getmtime(LEARNED_GROUPS_FILE)
+    except OSError:
+        return {}
+    if mtime != _learned["mtime"]:
+        try:
+            with open(LEARNED_GROUPS_FILE, encoding="utf-8") as handle:
+                _learned["groups"] = json.load(handle) or {}
+        except (OSError, ValueError):
+            _learned["groups"] = {}
+        _learned["mtime"] = mtime
+    return _learned["groups"]
+
+
+def learn_group(character_name, group_name):
+    groups = dict(learned_groups())
+    groups[character_name] = group_name
+    scratch = LEARNED_GROUPS_FILE + ".tmp"
+    with open(scratch, "w", encoding="utf-8") as handle:
+        json.dump(groups, handle, indent=1, sort_keys=True)
+    os.replace(scratch, LEARNED_GROUPS_FILE)
+
+
 def get_npc_data(character_name):
     found = _game_npc_data(character_name)
     if found is None and character_name in NPC_GROUP_EXTRAS:
         return {"group_name": NPC_GROUP_EXTRAS[character_name], "gender": None, "description": ""}
+    if found is None:
+        group = learned_groups().get(character_name)
+        if group:
+            return {"group_name": group, "gender": None, "description": ""}
     return found
 
 

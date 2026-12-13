@@ -195,3 +195,4 @@ gamerspeak.json
 # what this PC last sent to or received from the shared folder
 sync_state.json
 voices.db.incoming
+npc_groups_learned.json

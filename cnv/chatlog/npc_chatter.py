@@ -21,6 +21,7 @@ from rich.panel import Panel
 import cnv.lib.settings as settings
 from cnv.lib.combat_lines import CombatLines
 from cnv.database import db_lock
+from cnv.lib import ui_thread
 import pygame
 import pythoncom
 from pedalboard.io import AudioFile
@@ -470,6 +471,19 @@ class TightTTS(threading.Thread):
                 log.warning('[TightTTS] Could not handle %s: %s', incoming, err)
 
     @staticmethod
+    def prepare_on_ui(name, category_str, message):
+        """
+        Set up the recording of a line (voice_builder.prepare) on the
+        window's thread: it touches Tk (see cnv/lib/ui_thread.py).  Returns
+        the function that records it, for any thread, or None.
+        """
+        def setup():
+            with models.db() as session:
+                character = models.Character.get(name, category_str, session)
+                return voice_builder.prepare(character, message, session)
+        return ui_thread.run(setup)
+
+    @staticmethod
     def is_sfx(raw_message):
         try:
             return settings.is_death_call(raw_message[1])
@@ -498,9 +512,7 @@ class TightTTS(threading.Thread):
         # only the recording itself goes to the other thread
         try:
             models.get_or_create_phrase_id(name, category_str, message)  # makes the character if new
-            with models.db() as session:
-                character = models.Character.get(name, category_str, session)
-                record = voice_builder.prepare(character, message, session)
+            record = self.prepare_on_ui(name, category_str, message)
         except RuntimeError as err:
             # "main thread is not in main loop": the window was busy for a
             # moment.  Try again shortly rather than lose the call.
@@ -602,9 +614,7 @@ class TightTTS(threading.Thread):
         }
         if self.find_clip(job) is None:
             try:
-                with models.db() as session:
-                    character = models.Character.get(name, category_str, session)
-                    record = voice_builder.prepare(character, message, session)
+                record = self.prepare_on_ui(name, category_str, message)
                 if record is not None:
                     job['recording'] = recorders.submit(record)
             except Exception as err:
@@ -636,10 +646,27 @@ class TightTTS(threading.Thread):
                 # recorded on the side, and the lists on the Character tab
                 # go by this time
                 session.commit()
-                if wav_fn is None:
-                    # speaks "message" as character into the clip library,
-                    # with the second engine if the first one fails
-                    voice_builder.create(character, message, session)
+            if wav_fn is None:
+                # set up on the window's thread, recorded here
+                try:
+                    record = self.prepare_on_ui(name, category_str, message)
+                except Exception as err:
+                    log.warning('[TightTTS] Could not set up "%s": %s', message, err)
+                    record = None
+                if record is not None:
+                    try:
+                        record()
+                        job['made_here'] = True
+                    except Exception as err:
+                        log.warning('[TightTTS] Recording "%s" failed: %s', message, err)
+                if self.find_clip(job) is None:
+                    # the old way, with the second engine if the first one
+                    # fails; on the window's thread, as it touches Tk
+                    def make():
+                        with models.db() as session:
+                            character = models.Character.get(name, category_str, session)
+                            voice_builder.create(character, message, session)
+                    ui_thread.run(make, timeout=120)
                     job['made_here'] = True
             wav_fn = self.find_clip(job)
 
@@ -1269,6 +1296,25 @@ class LogStream:
         
         return self.caption_speaker, dialog
 
+    def learn_villain_group(self, speaker, dialog=""):
+        """
+        An NPC the game data doesn't know, speaking while you fight one group
+        (a mission boss among Circle of Thorns): give them that group, so they
+        get its accent and the enemy delivery.  Set once; the Accent and Enemy
+        columns of npc_voice_genders.csv still win.
+        """
+        try:
+            if settings.get_npc_data(speaker) is not None:
+                return
+            if not settings.sounds_like_villain(speaker, dialog):
+                return
+            group = self.combat_lines.current_group()
+            if group:
+                settings.learn_group(speaker, group)
+                log.info('%s speaks while you fight %s: giving them that group', speaker, group)
+        except Exception as err:
+            log.warning('Could not learn a group for %s: %s', speaker, err)
+
     def channel_messager(self, lstring, line_string: str):
         """
         All we know is that line_string starts with a [
@@ -1334,6 +1380,9 @@ class LogStream:
             if channel in settings.NPC_MUTE_CHANNELS and settings.is_muted(speaker, "npc"):
                 log.info('Muted NPC, not speaking: %s', speaker)
                 return
+
+            if channel == 'NPC' and speaker and dialog:
+                self.learn_villain_group(speaker, dialog)
 
             if speaker not in ['__self__'] and dialog and dialog.strip():
                 # log.info(f"Speaking: [{channel}] {speaker}: {dialog}")
@@ -1528,6 +1577,7 @@ Ten missions, ends in fight against AV Vandal'''
                             log.debug('Returned from channel_messager()')
                             continue
 
+                        self.combat_lines.track_fight(line_string)
                         if settings.get_toggle(settings.taggify('Speak NPC'), 'on'):
                             # not "continue": the damage tables still want this line
                             found = self.combat_lines.line_for(
