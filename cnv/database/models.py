@@ -146,6 +146,7 @@ class Character(Base):
         data_group_name = None
         preset = {}
         alias_name = ""
+        data_group_name = None
 
         # look up this character by name
         if str_category == "npc":
@@ -388,6 +389,14 @@ class Character(Base):
                         if len(all_values) == 0:
                             log.debug('Gender filter removed all voice name entries')
                             all_values = pre_gender_filter
+
+                        # some groups pick from their own short list of voices
+                        pool = settings.group_voices(data_group_name or group_name) if config_meta.key == 'voice_name' else None
+                        if pool:
+                            pooled = [v for v in all_values
+                                      if any(str(v.get('voice_name', '')).startswith(p) for p in pool)]
+                            if pooled:
+                                all_values = pooled
 
                         # does the preset have any more guidance?
                         # use the preset if there is one.  Otherwise

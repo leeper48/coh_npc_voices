@@ -924,10 +924,41 @@ ACCENT_GROUPS = (
     (re.compile(r"^(the ?family|family|mooks)$", re.I), "[thick New York Italian mobster accent]"),
     (re.compile(r"^spectralpirates", re.I), "[classic growling pirate accent]"),
     (re.compile(r"^circle ?of ?thorns", re.I), "[archaic, theatrical, ominous]"),
+    (re.compile(r"^banished ?pantheon", re.I), "[thick African tribal accent, archaic, ancient, ominous]"),
+    (re.compile(r"^(arachnos|rogue ?arachnos)", re.I), "[cold, clipped, militaristic, sinister]"),
+    (re.compile(r"^crey", re.I), "[cold, clinical, corporate security]"),
+    (re.compile(r"^devouring ?earth", re.I), "[deep, earthy, rumbling, primal]"),
+    (re.compile(r"^vahzilok", re.I), "[raspy, hollow, ghoulish]"),
+    (re.compile(r"^(praetorians$|praetorian ?(police|guard|seers)|new ?praetorians)", re.I),
+     "[stern, authoritarian, like propaganda]"),
+    (re.compile(r"^the ?lost$", re.I), "[feverish, muttering, half-mad street prophet]"),
+    (re.compile(r"^sky ?raiders", re.I), "[brash, swaggering mercenary]"),
+    (re.compile(r"^gold ?brickers", re.I), "[gruff, blue-collar union thug]"),
+    (re.compile(r"^winter ?horde", re.I), "[icy, whispering, Nordic accent]"),
+    (re.compile(r"^rularuu", re.I), "[alien, echoing, otherworldly]"),
+    (re.compile(r"^talons ?of ?vengeance", re.I), "[zealous, hissing cultist]"),
+    (re.compile(r"^animus ?arcana", re.I), "[mystical, cackling witch]"),
+    (re.compile(r"^(hydra|coralax)", re.I), "[wet, gurgling, monstrous]"),
     (re.compile(r"^trolls", re.I), "[slow, slurred, dim-witted]"),
     (re.compile(r"^(freakshow|freaklok)", re.I), "[manic, unhinged, cackling]"),
     (re.compile(r"^(skulls|hellions|outcasts|warriors)", re.I), "[street-tough, sneering gang member]"),
 )
+# Groups whose new members pick their voice from these (ElevenLabs voice names,
+# the part before " - "), within their gender; a voice that isn't available
+# is skipped.
+GROUP_VOICES = (
+    # deep, older voices that carry an ancient, ominous accent
+    (re.compile(r"^banished ?pantheon", re.I), ("Brian", "Bill", "Adam", "Sarah", "Lily")),
+)
+
+
+def group_voices(group_name):
+    for pattern, voices in GROUP_VOICES:
+        if pattern.search(group_name or ""):
+            return voices
+    return None
+
+
 # The wording that worked best by ear; {accent} is the name above (or whatever
 # is typed in the "Accent" column of npc_voice_genders.csv).
 ACCENT_TAG = "[thick, heavy {accent} accent] "
