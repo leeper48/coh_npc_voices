@@ -52,7 +52,7 @@ class UpgradeTab(tk.Frame):
 
         ctk.CTkLabel(
             self,
-            text="Check for updates?",
+            text="Check for Updates?",
             anchor="w",
         ).pack(side="top", fill="x")
 

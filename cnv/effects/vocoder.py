@@ -82,7 +82,7 @@ class Vocoder(EffectParameterEditor):
         LScale(
             self,
             pname="bandpass_filter_order",
-            label='Bandpass order', 
+            label='Bandpass Order', 
             desc="Bandpass filter order. Higher orders have steeper rolloffs",
             default=3,
             from_=0,

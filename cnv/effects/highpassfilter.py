@@ -15,7 +15,7 @@ log = logging.getLogger(__name__)
 
 class HighpassFilter(EffectParameterEditor):
     # https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.iirfilter.html
-    label = "Highass Filter"
+    label = "Highpass Filter"
     desc = "Highpass filter for signals above a frequency"
 
     def __init__(self, parent, *args, **kwargs):

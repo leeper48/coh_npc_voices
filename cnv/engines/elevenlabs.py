@@ -9,6 +9,8 @@ from typing import Union
 
 import customtkinter as ctk
 import elevenlabs
+import httpx
+from elevenlabs.core.api_error import ApiError
 import voicebox
 from elevenlabs.client import ElevenLabs as ELABS
 from voicebox.audio import Audio
@@ -77,6 +79,30 @@ class ElevenLabsAuthUI(ctk.CTkFrame):
             with open(keyfile, 'r') as h:
                 value = h.read()
         return value
+
+
+def get_elevenlabs_key():
+    if os.path.exists("./eleven_labs.key"):
+        with open("./eleven_labs.key") as h:
+            return h.read().strip()
+    return None
+
+
+# One connection to ElevenLabs, kept open and shared by every line (it is
+# safe to use from several threads).  Opening a new secure connection for
+# each line cost about half a second before ElevenLabs even started.
+_http = None
+
+
+def get_http():
+    global _http
+    if _http is None:
+        _http = httpx.Client(
+            base_url="https://api.elevenlabs.io",
+            timeout=httpx.Timeout(120, connect=15),
+            limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=600),
+        )
+    return _http
 
 
 def get_elevenlabs_client():
@@ -323,7 +349,6 @@ class ttsElevenLabs(voicebox.tts.TTS):
         log.error('Unknown voice:  %s', voice_name)
 
     def get_speech(self, text: StrOrSSML) -> Audio:
-        client = get_elevenlabs_client()
         # https://github.com/elevenlabs/elevenlabs-python/blob/main/src/elevenlabs/client.py#L118
         # default response is an iterator providing an mp3_44100_128.
         #
@@ -334,28 +359,49 @@ class ttsElevenLabs(voicebox.tts.TTS):
         
         voice_id = self.voice_name_to_id(self.voice)
 
-        # Not client.generate(): this version of the library always adds
-        # optimize_streaming_latency=0 there, and the newer models (eleven_v4)
-        # refuse any request that carries it.
-        audio_data = client.text_to_speech.convert(
-            voice_id=voice_id,
-            model_id=self.model,
-            text=self.accent_tag + text,
-            voice_settings=elevenlabs.VoiceSettings(
-                stability=self.stability,
-                similarity_boost=self.similarity_boost,
-                style=self.style,
-                use_speaker_boost=self.use_speaker_boost
-            )
+        # Asked for directly rather than through the library: this version of
+        # it can't send what the newer models (eleven_v4) accept, and it
+        # throws away the reply's "character-cost", which says what the line
+        # cost in credits.
+        sent = self.accent_tag + text
+        voice_settings = {
+            "stability": self.stability,
+            "similarity_boost": self.similarity_boost,
+            "style": self.style,
+            "use_speaker_boost": self.use_speaker_boost,
+        }
+        response = get_http().post(
+            "/v1/text-to-speech/%s" % voice_id,
+            params={"output_format": "mp3_44100_128"},
+            headers={"xi-api-key": get_elevenlabs_key() or ""},
+            json={
+                "text": sent,
+                "model_id": self.model,
+                "voice_settings": {k: v for k, v in voice_settings.items() if v is not None},
+            },
+            timeout=120,
         )
+        if response.status_code != 200:
+            try:
+                body = response.json()
+            except ValueError:
+                body = {"detail": response.text}
+            # the same error the library raises, so a used-up quota still
+            # switches to the secondary engine
+            raise ApiError(status_code=response.status_code, body=body)
 
         with tempfile.NamedTemporaryFile() as tmp:
             tmp.close()
             # start with an mp3 file
             mp3filename = tmp.name + ".mp3"
-            elevenlabs.save(audio_data, mp3filename)
+            with open(mp3filename, "wb") as handle:
+                handle.write(response.content)
             # the request went through: this is what it cost
-            usage.record(len(self.accent_tag + text))
+            try:
+                credits = int(response.headers.get("character-cost"))
+            except (TypeError, ValueError):
+                credits = None
+            usage.record(len(sent), credits)
 
             return audio.mp3file_to_Audio(mp3filename)
 

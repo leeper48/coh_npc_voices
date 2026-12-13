@@ -112,7 +112,7 @@ class LogTab(ctk.CTkFrame):
         horizontal_pane = ttk.PanedWindow(vertical_pane, orient=HORIZONTAL)
         vertical_pane.add(horizontal_pane)
         
-        console_frame = ttk.Labelframe(horizontal_pane, text="Streaming log")
+        console_frame = ttk.Labelframe(horizontal_pane, text="Streaming Log")
         console_frame.columnconfigure(0, weight=1)
         console_frame.rowconfigure(0, weight=1)
         horizontal_pane.add(console_frame, weight=1)

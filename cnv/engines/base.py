@@ -1,6 +1,7 @@
 import logging
 import random
 import tkinter as tk
+import webbrowser
 from typing import Type
 
 import customtkinter as ctk
@@ -21,6 +22,9 @@ class USE_SECONDARY(Exception):
     """
 
 class MarkdownLabel(HtmlLabel):  # Label
+    BACKGROUND = "#2b2b2b"
+    TEXT = "#dce4ee"
+    LINK = "#6cb6ff"
     
     def __init__(self, *args, **kwargs):
         md = MarkdownIt(
@@ -31,12 +35,24 @@ class MarkdownLabel(HtmlLabel):  # Label
             }
         )
         #  
-        text = f"""<body style="background-color:#CCC">
-        {md.render(kwargs.pop('text'))}
+        # light text on dark gray, like the rest of the app.  The colors are
+        # written on the tags themselves: a style sheet is read on another
+        # thread and doesn't always arrive.
+        body = md.render(kwargs.pop('text')).replace(
+            "<a ", f'<a style="color:{self.LINK}" '
+        )
+        text = f"""<body style="background-color:{self.BACKGROUND}; color:{self.TEXT}">
+        {body}
         </body>"""
-        
+
         kwargs['text'] = text
         super().__init__(*args, **kwargs)
+        # a link opens in the PC's web browser, not inside this small label
+        self.on_link_click(self.open_link)
+
+    def open_link(self, url):
+        if str(url).lower().startswith(("http://", "https://")):
+            webbrowser.open(url, new=2, autoraise=True)
 
 
 # Base Class for TTS engines/services

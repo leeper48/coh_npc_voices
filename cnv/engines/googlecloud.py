@@ -134,7 +134,7 @@ class GoogleCloudAuthUI(ctk.CTkFrame):
 
         ctk.CTkButton(
             frame,
-            text="Browser oauth2 authentication",
+            text="Browser OAuth2 Authentication",
             command=self.authenticate
         ).grid(column=0, row=0)
 
@@ -153,7 +153,7 @@ class GoogleCloudAuthUI(ctk.CTkFrame):
         adc = ctk.CTkFrame(frame)
         ctk.CTkButton(
             adc,
-            text="Create a service account key",
+            text="Create a Service Account Key",
             command=lambda: self.link_click('https://cloud.google.com/iam/docs/keys-create-delete#creating')
         ).pack(side="top", fill='x')
 

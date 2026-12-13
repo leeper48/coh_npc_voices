@@ -3,6 +3,7 @@ import logging
 import multiprocessing
 import threading
 import time
+import webbrowser
 import tkinter as tk
 from datetime import datetime, timedelta
 
@@ -14,6 +15,8 @@ from cnv.chatlog import npc_chatter
 from cnv.lib import settings
 from cnv.lib import usage
 from cnv.lib import player_voice
+from cnv.lib import icons
+from pygame import mixer
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 from sqlalchemy import func, select
@@ -624,7 +627,7 @@ class Chatter(ctk.CTkFrame):
         self.players_frame.grid(column=0, row=1, columnspan=3, sticky="ew", pady=(6, 0))
         self.players_frame.columnconfigure(0, weight=1)
         ctk.CTkLabel(
-            self.players_frame, text="Recent player voices", anchor="w",
+            self.players_frame, text="Recent Player Voices", anchor="w",
             font=ctk.CTkFont(weight="bold"),
         ).grid(column=0, row=0, sticky="w", padx=4)
         # zone-wide chat can be a lot: one switch to stop reading it
@@ -647,7 +650,7 @@ class Chatter(ctk.CTkFrame):
         )
         self.players_rows.grid(column=0, row=1, columnspan=3, sticky="ew")
         self.short_scrollbar(self.players_rows)
-        self.players_rows.columnconfigure(2, weight=1)
+        self.players_rows.columnconfigure(5, weight=1)
         self.players_shown = None
 
         # the same for NPCs, where the rules guessed the gender wrong
@@ -655,7 +658,7 @@ class Chatter(ctk.CTkFrame):
         self.npcs_frame.grid(column=0, row=2, columnspan=3, sticky="ew", pady=(6, 0))
         self.npcs_frame.columnconfigure(0, weight=1)
         ctk.CTkLabel(
-            self.npcs_frame, text="Recent NPC voices", anchor="w",
+            self.npcs_frame, text="Recent NPC Voices", anchor="w",
             font=ctk.CTkFont(weight="bold"),
         ).grid(column=0, row=0, sticky="w", padx=4)
         self.npcs_rows = ctk.CTkScrollableFrame(
@@ -663,9 +666,12 @@ class Chatter(ctk.CTkFrame):
         )
         self.npcs_rows.grid(column=0, row=1, sticky="ew")
         self.short_scrollbar(self.npcs_rows)
-        self.npcs_rows.columnconfigure(2, weight=1)
+        self.npcs_rows.columnconfigure(5, weight=1)
         self.npcs_shown = None
         self.after(1500, self.refresh_players)
+
+        # other City of Heroes tools, a click away
+        self.tool_links().grid(column=0, row=3, columnspan=3, sticky="ew", pady=(6, 0))
 
         # attach without being asked once the game is running; keep looking
         # for it for a while after launch, then give up
@@ -676,6 +682,31 @@ class Chatter(ctk.CTkFrame):
         # share this PC's voices with the others once the game is closed
         self.game_was_running = False
         self.after(self.WATCH_GAME_EVERY_MS, self.watch_game)
+
+    # (what the link says, where it goes)
+    TOOL_LINKS = (
+        ("Homecoming Wiki", "https://homecoming.wiki/"),
+        ("HC Vault", "https://hcvault.cityofheroes.dev/account/characters"),
+        ("Sidekick Build Tracker", "https://coh-sidekick.com/"),
+    )
+
+    def tool_links(self):
+        frame = ctk.CTkFrame(self, fg_color="transparent")
+        ctk.CTkLabel(
+            frame, text="Other Tools:", font=ctk.CTkFont(weight="bold")
+        ).pack(side="left", padx=(4, 10))
+        for text, url in self.TOOL_LINKS:
+            label = ctk.CTkLabel(
+                frame, text=text, text_color="#6cb6ff", cursor="hand2",
+                font=ctk.CTkFont(underline=True),
+            )
+            label.bind("<Button-1>", lambda event, url=url: webbrowser.open(url, new=2))
+            label.pack(side="left", padx=10)
+        # the build tracker shares our name; say which is which
+        ctk.CTkLabel(
+            frame, text="(a separate app, not this voice tool)", text_color="gray60",
+        ).pack(side="left", padx=(0, 4))
+        return frame
 
     @staticmethod
     def short_scrollbar(frame):
@@ -717,28 +748,92 @@ class Chatter(ctk.CTkFrame):
             log.warning('Could not list recent NPCs: %s', err)
         self.after(self.PLAYERS_EVERY_MS, self.refresh_players)
 
+    def name_link(self, parent, category, name):
+        """A character's name; a click opens them on the Voices tab."""
+        label = ctk.CTkLabel(parent, text=name, anchor="w", cursor="hand2")
+        normal = label.cget("text_color")
+        label.bind("<Enter>", lambda event: label.configure(text_color="#6cb6ff"))
+        label.bind("<Leave>", lambda event: label.configure(text_color=normal))
+        label.bind(
+            "<Button-1>",
+            lambda event: self.event_queue.put(("SHOW_VOICE", (category, name))),
+        )
+        return label
+
+    def icon_button(self, parent, icon, command):
+        return ctk.CTkButton(
+            parent, text="", image=icons.get(icon), width=30, height=28,
+            fg_color="transparent", hover_color=("gray75", "gray30"),
+            command=command,
+        )
+
+    def play_button(self, parent, category, name):
+        """Plays the newest recording of this character; dim when there is none."""
+        has_clip = player_voice.last_clip(category, name) is not None
+        return self.icon_button(
+            parent, "play" if has_clip else "play_none",
+            lambda: self.play_last(category, name),
+        )
+
+    def dice_button(self, parent, character_id):
+        """A new random voice of the same gender."""
+        return self.icon_button(parent, "dice", lambda: self.new_voice(character_id))
+
+    def new_voice(self, character_id):
+        try:
+            player_voice.new_voice(character_id)
+        except Exception as err:
+            log.warning('Could not change the voice: %s', err)
+        # both lists, since either may show this character
+        self.refresh_lists()
+        self.after(300, self.record_pending)
+
+    def play_last(self, category, name):
+        clip = player_voice.last_clip(category, name)
+        if not clip:
+            log.info('%s has no recording to play', name)
+            return
+        try:
+            if not mixer.get_init():
+                mixer.init()
+            log.info('Playing %s', clip)
+            mixer.Sound(file=clip).play()
+        except Exception as err:
+            log.warning('Could not play %s: %s', clip, err)
+
     def draw_npcs(self, npcs):
         for widget in self.npcs_rows.winfo_children():
             widget.destroy()
         if not npcs:
             ctk.CTkLabel(
                 self.npcs_rows, text="No NPCs have spoken yet.", anchor="w"
-            ).grid(column=0, row=0, columnspan=3, sticky="w", padx=4)
+            ).grid(column=0, row=0, columnspan=6, sticky="w", padx=4)
             return
         for row, npc in enumerate(npcs):
-            ctk.CTkLabel(
-                self.npcs_rows, text=npc["name"], anchor="w"
-            ).grid(column=0, row=row, sticky="w", padx=(4, 12), pady=1)
+            self.name_link(self.npcs_rows, "npc", npc["name"]).grid(
+                column=0, row=row, sticky="w", padx=(4, 12), pady=1
+            )
+            # lit while they are heard, dim and crossed out while muted
+            self.icon_button(
+                self.npcs_rows, "muted" if npc["muted"] else "speaker",
+                lambda name=npc["name"]: self.toggle_mute(name, "npc"),
+            ).grid(column=1, row=row, pady=1)
+            self.play_button(self.npcs_rows, "npc", npc["name"]).grid(
+                column=2, row=row, pady=1
+            )
+            self.dice_button(self.npcs_rows, npc["id"]).grid(
+                column=3, row=row, padx=(0, 6), pady=1
+            )
             switch = ctk.CTkSegmentedButton(
                 self.npcs_rows, values=["Male", "Female"],
                 command=lambda gender, character_id=npc["id"]: self.set_npc_gender(character_id, gender),
             )
             if npc["gender"] in ("Male", "Female"):
                 switch.set(npc["gender"])
-            switch.grid(column=1, row=row, sticky="w", pady=1)
+            switch.grid(column=4, row=row, sticky="w", pady=1)
             ctk.CTkLabel(
                 self.npcs_rows, text=npc["voice"], anchor="w"
-            ).grid(column=2, row=row, sticky="w", padx=12, pady=1)
+            ).grid(column=5, row=row, sticky="w", padx=12, pady=1)
 
     def set_npc_gender(self, character_id, gender):
         try:
@@ -769,33 +864,38 @@ class Chatter(ctk.CTkFrame):
         if not players:
             ctk.CTkLabel(
                 self.players_rows, text="No players have spoken yet.", anchor="w"
-            ).grid(column=0, row=0, columnspan=3, sticky="w", padx=4)
+            ).grid(column=0, row=0, columnspan=6, sticky="w", padx=4)
             return
         for row, player in enumerate(players):
-            ctk.CTkLabel(
-                self.players_rows, text=player["name"], anchor="w"
-            ).grid(column=0, row=row, sticky="w", padx=(4, 12), pady=1)
+            self.name_link(self.players_rows, "player", player["name"]).grid(
+                column=0, row=row, sticky="w", padx=(4, 12), pady=1
+            )
+            # a speaker: lit while they are heard in Local and Broadcast,
+            # dim and crossed out while they are muted there
+            self.icon_button(
+                self.players_rows, "muted" if player["muted"] else "speaker",
+                lambda name=player["name"]: self.toggle_mute(name),
+            ).grid(column=1, row=row, pady=1)
+            self.play_button(self.players_rows, "player", player["name"]).grid(
+                column=2, row=row, pady=1
+            )
+            self.dice_button(self.players_rows, player["id"]).grid(
+                column=3, row=row, padx=(0, 6), pady=1
+            )
             switch = ctk.CTkSegmentedButton(
                 self.players_rows, values=["Male", "Female"],
                 command=lambda gender, character_id=player["id"]: self.set_player_gender(character_id, gender),
             )
             if player["gender"] in ("Male", "Female"):
                 switch.set(player["gender"])
-            switch.grid(column=1, row=row, sticky="w", pady=1)
+            switch.grid(column=4, row=row, sticky="w", pady=1)
             ctk.CTkLabel(
                 self.players_rows, text=player["voice"], anchor="w"
-            ).grid(column=2, row=row, sticky="w", padx=12, pady=1)
-            mute = ctk.CTkCheckBox(
-                self.players_rows, text="Mute in Local and Broadcast",
-                command=lambda name=player["name"]: self.toggle_mute(name),
-            )
-            if player["muted"]:
-                mute.select()
-            mute.grid(column=3, row=row, sticky="e", padx=8, pady=1)
+            ).grid(column=5, row=row, sticky="w", padx=12, pady=1)
 
-    def toggle_mute(self, name):
-        settings.set_muted(name, not settings.is_muted(name))
-        self.refresh_players_now()
+    def toggle_mute(self, name, category="player"):
+        settings.set_muted(name, not settings.is_muted(name, category), category)
+        self.refresh_lists()
 
     def set_player_gender(self, character_id, gender):
         try:
@@ -875,6 +975,12 @@ class Chatter(ctk.CTkFrame):
             self.after(self.AUTO_ATTACH_EVERY_MS, self.auto_attach)
         else:
             log.info('City of Heroes not found after %s seconds: no longer looking', self.AUTO_ATTACH_FOR_SECONDS)
+
+    def attach_if_not(self):
+        """Alt+V: attach to the log if that hasn't happened yet."""
+        if not self.attached:
+            log.info('Alt+V: attaching to the log')
+            self.attach_chatter()
 
     def attach_chatter(self):
         """

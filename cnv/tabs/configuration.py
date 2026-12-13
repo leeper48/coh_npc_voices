@@ -25,6 +25,7 @@ TOGGLES = [
     ("Snark", "on"),
     ("Filter Profanity", "on"),
     ("Gamerspeak Expansion", "on"),
+    ("Fix Chat Typos", "on"),
     ("Team Changes", "on"),
     ("Speak Local", "on"),
     ("Speak Captions", "on"),
@@ -57,7 +58,11 @@ class EngineAuthentication(ctk.CTkTabview):
             if engine_ui.auth_ui_class:
                                 
                 tab = self.add(name=engine_ui.auth_ui_class.label)
-                panel = engine_ui.auth_ui_class(tab)
+                # an engine's panel can be taller than the room left in
+                # the window, so it scrolls rather than being cut off
+                scroller = ctk.CTkScrollableFrame(tab, fg_color="transparent")
+                scroller.pack(fill="both", expand=True)
+                panel = engine_ui.auth_ui_class(scroller)
                 panel.pack(fill="both", expand=True)
                 
 
@@ -254,7 +259,8 @@ class SpeakingToggles(ctk.CTkFrame):
             ctk.CTkCheckBox(
                 self,
                 command=self.toggle,
-                text=toggle_name,
+                # shown in Title Case; saved under the name as it was
+                text=settings.title_case(toggle_name),
                 variable=self.toggles[tag],
                 onvalue="on", 
                 offvalue="off"
@@ -334,6 +340,9 @@ class ConfigurationTab(tk.Frame):
   
     def __init__(self, parent, event_queue, speaking_queue, *args, **kwargs):
         super().__init__(parent, *args, **kwargs)
+        # a plain tk frame is light by default; match the rest of the app
+        light, dark = ctk.ThemeManager.theme["CTkFrame"]["fg_color"]
+        self.configure(bg=dark if ctk.get_appearance_mode() == "Dark" else light)
         
         # MasterVolume(self).pack(side="top", fill="x")
         DirectoryChoices(self).pack(side="top", fill="x")
@@ -342,5 +351,5 @@ class ConfigurationTab(tk.Frame):
         SpeakingToggles(self).pack(side="top", fill="x")
         EngineAuthentication(
             self,
-        ).pack(side="top", fill="x")
+        ).pack(side="top", fill="both", expand=True)
         

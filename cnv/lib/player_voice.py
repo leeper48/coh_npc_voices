@@ -74,19 +74,24 @@ def recent_players(limit=5, exclude=None):
 def recent_npcs(limit=5):
     """
     The last NPCs a line was generated for, newest first, as a list of
-    {'id', 'name', 'voice', 'gender'}.  The zone event narrator isn't one of
-    them: its voice is picked for the part.
+    {'id', 'name', 'voice', 'gender', 'muted'}.  The zone event narrator
+    isn't one of them: its voice is picked for the part.  Muted NPCs follow
+    the recent ones however long ago they spoke, so there is always
+    somewhere to un-mute them.
     """
     out = []
+    muted = [m.lower() for m in settings.get_muted("npc")]
     with models.db() as session:
         npcs = session.scalars(
             select(models.Character)
             .where(models.Character.category == NPC, models.Character.last_spoke.is_not(None))
             .order_by(models.Character.last_spoke.desc())
-            .limit(limit + len(settings.NARRATOR_DIRECTIONS))
         ).all()
         for npc in npcs:
-            if npc.name in settings.NARRATOR_DIRECTIONS or len(out) >= limit:
+            is_muted = npc.name.lower() in muted
+            if npc.name in settings.NARRATOR_DIRECTIONS:
+                continue
+            if sum(1 for row in out if not row["muted"]) >= limit and not is_muted:
                 continue
             voice = models.get_engine_config(npc.id, "primary").get("voice_name") or ""
             gender = ""
@@ -94,8 +99,12 @@ def recent_npcs(limit=5):
                 if row["voice_name"] == voice:
                     gender = (row.get("gender") or "").title()
                     break
-            out.append({"id": npc.id, "name": npc.name, "voice": voice, "gender": gender})
-    return out
+            out.append({
+                "id": npc.id, "name": npc.name, "voice": voice,
+                "gender": gender, "muted": is_muted,
+            })
+    recent = out[:limit]
+    return recent + [row for row in out[limit:] if row["muted"]]
 
 
 def set_gender(character_id, gender):
@@ -131,6 +140,52 @@ def set_gender(character_id, gender):
         return config["voice_name"]  # already that gender
 
     voice = random.choice(choices)
+    _use_voice(character_id, name, category, config, voice)
+    log.info('%s now speaks with the %s voice "%s"', name, gender, voice)
+    return voice
+
+
+def new_voice(character_id):
+    """
+    Give this player or NPC a different voice of the same gender, picked at
+    random (any other voice when their gender isn't known), and say their
+    lines again with it.  Returns the new voice name, or None when the engine
+    has no other voice to give.
+    """
+    with models.db() as session:
+        character = session.scalars(
+            select(models.Character).where(models.Character.id == character_id)
+        ).first()
+        if character is None:
+            return None
+        name, engine_name = character.name, character.engine
+        category = models.category_int2str(character.category)
+
+    config = models.get_engine_config(character_id, "primary")
+    current = config.get("voice_name")
+    voices = _voices(engine_name)
+    gender = ""
+    for row in voices:
+        if row["voice_name"] == current:
+            gender = (row.get("gender") or "").title()
+            break
+    choices = [
+        row["voice_name"] for row in voices
+        if row["voice_name"] != current
+        and (not gender or (row.get("gender") or "").title() == gender)
+    ]
+    if not choices:
+        log.warning("%s has no other %s voice for %s", engine_name, gender or "", name)
+        return None
+
+    voice = random.choice(choices)
+    _use_voice(character_id, name, category, config, voice)
+    log.info('%s now speaks with the voice "%s" (was "%s")', name, voice, current)
+    return voice
+
+
+def _use_voice(character_id, name, category, config, voice):
+    """Save the new voice, and set the old recordings aside to be said again."""
     models.set_engine_config(character_id, "primary", dict(config, voice_name=voice))
 
     # their old lines are in the old voice
@@ -151,13 +206,20 @@ def set_gender(character_id, gender):
             # own thread.
             pending.extend(lines_to_record(character_id, aside))
 
-    log.info('%s now speaks with the %s voice "%s"', name, gender, voice)
-    return voice
-
 
 # lines waiting to be recorded again after a change of voice, oldest first:
 # (character id, the line)
 pending = []
+
+
+def last_clip(category, name):
+    """
+    The newest recording this character has, as a path, or None.
+    category is 'player' or 'npc'.
+    """
+    _, clean = settings.clean_customer_name(name)
+    clips = glob.glob(os.path.join(settings.clip_library_dir(), category, clean, "*.wav"))
+    return max(clips, key=os.path.getmtime) if clips else None
 
 
 def lines_to_record(character_id, aside):

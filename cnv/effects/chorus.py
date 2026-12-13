@@ -49,7 +49,7 @@ class Chorus(EffectParameterEditor):
         LScale(
             self,
             pname="centre_delay_ms",
-            label='Center delay (ms)', 
+            label='Center Delay (ms)', 
             desc="",
             default=7.0,
             from_=0,

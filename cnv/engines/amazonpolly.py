@@ -27,18 +27,18 @@ class LinkList(ctk.CTkFrame):
             ctk.CTkButton(
                 self,
                 text=text,
-                command=lambda: webbrowser.open(link)
-            ).grid(column=0, row=index)
+                command=lambda link=link: webbrowser.open(link)
+            ).grid(column=0, row=index, padx=8, pady=6)
             
             MarkdownLabel(
                 self,
                 text=docs,
                 messages_enabled=False
-            ).grid(column=1, row=index)
+            ).grid(column=1, row=index, sticky="ew")
             index += 1
 
 
-class AmazonPollyAuthUI(ttk.Frame):
+class AmazonPollyAuthUI(ctk.CTkFrame):
     label = "Amazon Polly"
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

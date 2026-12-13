@@ -128,9 +128,14 @@ def main():
         )
     )
 
-    root.geometry("720x640+200+200")
+    # tall enough for the Configuration tab's engine panels, but never
+    # taller than the screen has room for
+    scaling = ctk.ScalingTracker.get_window_scaling(root) or 1
+    room = int(root.winfo_screenheight() / scaling) - 110
+    root.geometry("720x%d+200+40" % max(640, min(900, room)))
     root.resizable(True, True)
-    root.title("City of Heroes Sidekick")
+    from cnv.lib.version import VERSION
+    root.title("Sidekick VO " + VERSION)
    
     root.grid_columnconfigure(0, weight=1)
     root.grid_rowconfigure(0, weight=1)
@@ -157,7 +162,12 @@ def main():
     # update the graph(s) this often
     update_frequency = timedelta(minutes=1)
 
+    # Alt+V shows and hides the window, from the game too
+    from cnv.lib import hotkey
+    hotkey.start()
+
     while not EXIT:
+        hotkey.check(root, mtv.tabdict['Character'].chatter.attach_if_not)
         # our primary event loop, these are queue messages that are instructing the UI process to do things.
         try:
             # the event queue is how messages are sent up
@@ -181,6 +191,12 @@ def main():
                     #log.debug('Calling set_hero()...')
                     #char.set_hero()
                     last_character_update = datetime.now()
+                elif key == "SHOW_VOICE":
+                    # a name was clicked on the Character tab
+                    category, name = value
+                    mtv.set('Voices')
+                    if not mtv.tabdict['Voices'].show_character(category, name):
+                        log.warning('%s is not in the list of voices', name)
                 elif key == "SPOKE":
                     # name, category = value
                     log.debug('Refreshing character list...')
@@ -213,7 +229,7 @@ if __name__ == '__main__':
     if sys.platform.startswith('win'):
         multiprocessing.freeze_support()
 
-    parser = argparse.ArgumentParser(description="City of Heroes Sidekick")
+    parser = argparse.ArgumentParser(description="Sidekick VO: City of Heroes voices")
     parser.add_argument('-d', '--debug', action='store_true', help='Enable debug mode')
     args = parser.parse_args()
 

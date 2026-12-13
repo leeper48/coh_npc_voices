@@ -115,6 +115,28 @@ def get_config_key(key, default=None, cf="config.json") -> str | dict | None:
     return config.get(key, default)
 
 
+SMALL_WORDS = {"a", "an", "and", "as", "at", "but", "by", "for", "from", "in",
+               "into", "nor", "of", "on", "or", "per", "the", "to", "vs", "with"}
+
+
+def title_case(text):
+    """
+    "Persist player chat" -> "Persist Player Chat".  Small words stay
+    lowercase unless first or last; words that already have a capital
+    (NPC, PitchShift, ElevenLabs) are left as they are.
+    """
+    words = text.split(" ")
+    out = []
+    for i, word in enumerate(words):
+        if word != word.lower() or not word:
+            out.append(word)
+        elif word in SMALL_WORDS and 0 < i < len(words) - 1:
+            out.append(word)
+        else:
+            out.append(word[0].upper() + word[1:])
+    return " ".join(out)
+
+
 def taggify(instr):
     tag = instr.replace(' ', '')
     return tag[:10] + "_" + hashlib.sha256(tag.encode('utf8')).hexdigest()[:4]
@@ -137,6 +159,8 @@ def get_toggle(key, default="off"):
 # supergroup and tells are people you chose to be with, so a mute doesn't
 # cover those.
 MUTE_CHANNELS = ("Local", "Broadcast")
+# a muted NPC is not spoken anywhere they talk
+NPC_MUTE_CHANNELS = ("NPC", "Caption")
 
 # Channels spoken quieter than everything else; 1.0 is normal.
 CHANNEL_VOLUME = {"Broadcast": 0.6}
@@ -221,6 +245,67 @@ CHAT_EXPANSION_PATTERNS = (
 )
 
 
+# Chat typed in a hurry leaves out apostrophes and capitals, and the voice
+# then reads "ill join" as "ill", not "I'll".  Only words that can't be
+# meant as written are here; the ones that can ("ill", "id", "lets") have
+# their own rules below.
+CHAT_TYPOS = {
+    "i": "I", "im": "I'm", "ive": "I've", "iam": "I am",
+    "youre": "you're", "youve": "you've", "youll": "you'll", "youd": "you'd",
+    "theyre": "they're", "theyve": "they've", "theyll": "they'll", "theyd": "they'd",
+    "weve": "we've", "wouldnt": "wouldn't", "couldnt": "couldn't",
+    "shouldnt": "shouldn't", "dont": "don't", "doesnt": "doesn't",
+    "didnt": "didn't", "isnt": "isn't", "arent": "aren't", "wasnt": "wasn't",
+    "werent": "weren't", "havent": "haven't", "hasnt": "hasn't",
+    "hadnt": "hadn't", "cant": "can't", "wont": "won't", "aint": "ain't",
+    "thats": "that's", "whats": "what's", "wheres": "where's", "whos": "who's",
+    "hows": "how's", "theres": "there's", "heres": "here's", "hes": "he's",
+    "shes": "she's", "itll": "it'll", "thatll": "that'll",
+    "u": "you", "ur": "your", "pls": "please", "ppl": "people",
+    "tnx": "thanks", "thnx": "thanks", "thanx": "thanks", "nvm": "never mind",
+    "becuase": "because", "teh": "the", "recieve": "receive", "definately": "definitely",
+}
+_CHAT_TYPO_PATTERN = re.compile(r"\b(" + "|".join(sorted(CHAT_TYPOS, key=len, reverse=True)) + r")\b", re.I)
+# "ill" is "I'll" unless it is about being sick: "I feel ill", "he got ill"
+_ILL_PATTERN = re.compile(
+    r"(?<![\w'])(?<!feel )(?<!felt )(?<!feeling )(?<!is )(?<!was )(?<!be )(?<!been )"
+    r"(?<!get )(?<!got )(?<!getting )(?<!very )(?<!so )(?<!too )(?<!look )(?<!looks )"
+    r"(?<!seem )(?<!seems )(?<!an )(?<!fall )(?<!fell )(?<!am )(?<!are )(?<!im )(?<!i'm )"
+    r"(?<!thats )(?<!that's )(?<!its )(?<!it's )(?<!hes )(?<!he's )(?<!shes )(?<!she's )(?<!youre )(?<!you're )"
+    r"ill\b(?!-)", re.I
+)
+# "id" is "I'd" before what you'd say next ("id love to"); otherwise an ID
+_ID_PATTERN = re.compile(
+    r"\bid(?= (?:like|love|rather|be|have|go|say|need|want|do|help|join|guess|think|bet|get)\b)", re.I
+)
+# "lets" is "let's" at the start or before what's being suggested
+_LETS_PATTERN = re.compile(
+    r"(?:(?<=^)|(?<=[.!?] ))lets\b|\blets(?= (?:go|do|get|try|see|move|roll|start|run|finish|head|hit|kill|form|team|wait|rock)\b)",
+    re.I
+)
+
+
+def fix_chat_typos(text):
+    """
+    Put back the apostrophes and capitals chat leaves out, before a line is
+    voiced: "ill join WL team" -> "I'll join WL team".  Light on purpose:
+    only words with one sensible meaning, and a few with rules.
+    """
+    if not text:
+        return text
+    text = _ILL_PATTERN.sub("I'll", text)
+    text = _ID_PATTERN.sub("I'd", text)
+    text = _LETS_PATTERN.sub("let's", text)
+
+    def fix(match):
+        word = match.group(0)
+        if word == "U" or (word.isupper() and len(word) > 1):
+            return word  # shouting or an abbreviation: as typed
+        return CHAT_TYPOS[word.lower()]
+
+    return _CHAT_TYPO_PATTERN.sub(fix, text)
+
+
 def expand_chat_patterns(text):
     """ "DFB LF4M 6/8" -> "DFB looking for 4 more 6 of 8" (the words come after) """
     for pattern, replacement in CHAT_EXPANSION_PATTERNS:
@@ -228,20 +313,24 @@ def expand_chat_patterns(text):
     return text
 
 
-def get_muted():
-    return list(get_config_key("muted_players", []) or [])
+# where each kind of character's mutes are kept in config.json
+MUTED_KEYS = {"player": "muted_players", "npc": "muted_npcs"}
 
 
-def is_muted(player_name):
-    return (player_name or "").strip().lower() in [m.lower() for m in get_muted()]
+def get_muted(category="player"):
+    return list(get_config_key(MUTED_KEYS[category], []) or [])
 
 
-def set_muted(player_name, muted=True):
-    name = (player_name or "").strip()
-    names = [m for m in get_muted() if m.lower() != name.lower()]
+def is_muted(name, category="player"):
+    return (name or "").strip().lower() in [m.lower() for m in get_muted(category)]
+
+
+def set_muted(name, muted=True, category="player"):
+    name = (name or "").strip()
+    names = [m for m in get_muted(category) if m.lower() != name.lower()]
     if muted and name:
         names.append(name)
-    set_config_key("muted_players", names)
+    set_config_key(MUTED_KEYS[category], names)
 
 
 def get_alias(group):

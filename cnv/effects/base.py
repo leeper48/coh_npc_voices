@@ -2,6 +2,7 @@ import logging
 import tkinter as tk
 
 import customtkinter as ctk
+import cnv.lib.settings as settings
 from sqlalchemy import select
 
 import cnv.database.models as models
@@ -231,7 +232,7 @@ class EffectParameterEditor(ctk.CTkFrame):
         # the name of this effect
         ctk.CTkLabel(
             topbar,
-            text=self.label.title() + " ",
+            text=settings.title_case(self.label) + " ",
             anchor="n",
             font=ctk.CTkFont(
                 size=24,

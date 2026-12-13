@@ -22,6 +22,13 @@ class VoicesTab(ctk.CTkFrame):
         listside.grid(column=0, row=0, sticky="nsew")
         detailside.grid(column=1, row=0, sticky="nsew")
 
+    def show_character(self, category, name):
+        """Select this character in the list; True when it was found."""
+        for child in self.winfo_children():
+            if isinstance(child, voice_editor.ListSide):
+                return child.select_character(category, name)
+        return False
+
     def get_selected_character(self):
         if (self.detailside is None or self.listside is None):
             for child in self.winfo_children():

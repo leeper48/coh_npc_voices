@@ -129,6 +129,25 @@ def _same_content(source, target):
         return False
 
 
+USAGE_FILE = "elevenlabs_usage.json"
+
+
+def _merge_usage(shared, local, into):
+    """
+    The ElevenLabs count is kept by PC (cnv/lib/usage.py), so the two copies
+    are merged rather than one replacing the other: each PC keeps the lines
+    it counted.
+    """
+    from cnv.lib import usage
+
+    if not os.path.exists(shared) and not os.path.exists(local):
+        return
+    merged = usage.merge(usage.read(local), usage.read(shared))
+    if merged != usage.read(into):
+        os.makedirs(os.path.dirname(os.path.abspath(into)), exist_ok=True)
+        usage.write(merged, into)
+
+
 def _copy(source, target):
     """Copy by way of a scratch file, so a half-written copy is never used."""
     os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -262,6 +281,9 @@ def send(reason=""):
                 copied, removed = copied + c, removed + r
 
             for name in SHARED_FILES:
+                if name == USAGE_FILE:
+                    _merge_usage(os.path.join(folder, name), _local(name), into=os.path.join(folder, name))
+                    continue
                 if os.path.exists(_local(name)) and not _same_content(_local(name), os.path.join(folder, name)):
                     _copy(_local(name), os.path.join(folder, name))
 
@@ -367,6 +389,9 @@ def receive(before_database=None):
 
             for name in SHARED_FILES:
                 shared = os.path.join(folder, name)
+                if name == USAGE_FILE:
+                    _merge_usage(shared, _local(name), into=_local(name))
+                    continue
                 if os.path.exists(shared) and not _same_content(shared, _local(name)):
                     _copy(shared, _local(name))
 

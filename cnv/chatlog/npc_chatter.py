@@ -142,6 +142,11 @@ def trim_waiting(waiting, limit=None):
     return skipped
 
 
+# How often the game's log is checked for new lines, and the speech queue
+# for new lines to say, in seconds.  Both are cheap checks.
+LOG_CHECK_SECONDS = 0.05
+
+
 class TightTTS(threading.Thread):
     def __init__(self, speaking_queue, event_queue):
         threading.Thread.__init__(self)
@@ -301,7 +306,7 @@ class TightTTS(threading.Thread):
         while True:
             log.debug('[TightTTS] Top of True')
             while self.speaking_queue.empty() and not waiting and not ahead:
-                time.sleep(0.25)
+                time.sleep(LOG_CHECK_SECONDS)
 
             while not self.speaking_queue.empty():
                 incoming = self.speaking_queue.get()
@@ -389,6 +394,8 @@ class TightTTS(threading.Thread):
         job = {
             'name': name, 'message': message, 'category': category_str,
             'volume': volume, 'recording': None,
+            # to see in the log how long a line took to be heard
+            'arrived': time.monotonic(),
         }
         if self.find_clip(job) is None:
             try:
@@ -430,10 +437,16 @@ class TightTTS(threading.Thread):
                     # speaks "message" as character into the clip library,
                     # with the second engine if the first one fails
                     voice_builder.create(character, message, session)
+                    job['made_here'] = True
             wav_fn = self.find_clip(job)
 
         if wav_fn:
             self.play(channel=channel, wav_fn=wav_fn)
+            log.info(
+                '[TightTTS] %s: %.1f s from the log to the speaker (%s)',
+                name, time.monotonic() - job.get('arrived', time.monotonic()),
+                'new recording' if recording is not None or job.get('made_here') else 'recorded before',
+            )
         else:
             log.warning('[TightTTS] No audio could be made for %s: %s', name, message)
 
@@ -1067,6 +1080,13 @@ class LogStream:
                 return
             if dialog:
                 dialog = self.gamerspeak_expansion(dialog)
+            if dialog and guide['name'] == 'player' and settings.get_toggle(
+                settings.taggify("Fix Chat Typos"), "on"
+            ):
+                fixed = settings.fix_chat_typos(dialog)
+                if fixed != dialog:
+                    log.info('Typos fixed: %r -> %r', dialog, fixed)
+                    dialog = fixed
             if (
                 dialog and channel in settings.SENTENCE_ONLY_CHANNELS
                 and not settings.looks_like_sentence(dialog)
@@ -1085,6 +1105,9 @@ class LogStream:
             # non-dialog messages.
             if channel in settings.MUTE_CHANNELS and settings.is_muted(speaker):
                 log.info('Muted player, not speaking: %s', speaker)
+                return
+            if channel in settings.NPC_MUTE_CHANNELS and settings.is_muted(speaker, "npc"):
+                log.info('Muted NPC, not speaking: %s', speaker)
                 return
 
             if speaker not in ['__self__'] and dialog and dialog.strip():
@@ -1602,8 +1625,9 @@ Ten missions, ends in fight against AV Vandal'''
                         # Team task completed.
                         # A new team task has been chosen.                           
             
-                # we've exhausted to EOF
-                time.sleep(0.25)
+                # we've exhausted to EOF.  Look again soon: every pause here
+                # is a pause before the line is heard.
+                time.sleep(LOG_CHECK_SECONDS)
 
 
 class LogStream_old:

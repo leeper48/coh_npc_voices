@@ -28,7 +28,7 @@ class Reverb(EffectParameterEditor):
         LScale(
             self,
             pname="room_size",
-            label='Room size', 
+            label='Room Size', 
             desc="Room Size",
             default=0.4,
             from_=0.05,
@@ -52,7 +52,7 @@ class Reverb(EffectParameterEditor):
         LScale(
             self,
             pname="wet_level",
-            label='Wet level', 
+            label='Wet Level', 
             desc="Wet Level",
             default=0.4,
             from_=0.05,
@@ -64,7 +64,7 @@ class Reverb(EffectParameterEditor):
         LScale(
             self,
             pname="dry_level",
-            label='Dry level', 
+            label='Dry Level', 
             desc="Dry Level",
             default=0.4,
             from_=0.05,
@@ -88,7 +88,7 @@ class Reverb(EffectParameterEditor):
         LBoolean(
             self,
             pname="freeze_mode",
-            label='Freeze mode', 
+            label='Freeze Mode', 
             desc="frozen/unfrozen",
             default=False
         ).pack(side='top', fill='x', expand=True)

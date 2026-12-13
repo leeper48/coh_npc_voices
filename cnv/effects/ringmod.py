@@ -73,7 +73,7 @@ class RingMod(EffectParameterEditor):
         LCombo(
             self,
             pname="carrier_wave",
-            label='Carrier wave',
+            label='Carrier Wave',
             desc='Numpy Carrier wave function',
             default="sin",
             choices=["sin", "cos"],

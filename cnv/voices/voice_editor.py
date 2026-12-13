@@ -1284,6 +1284,40 @@ class ListSide(ctk.CTkFrame):
                     open=True
                 )
 
+    def select_character(self, category, name):
+        """
+        Select this character in the list, which loads it on the right.
+        Returns True when it was found.
+        """
+        if self.list_filter.get():
+            # the filter may be hiding them
+            self.list_filter.set("")
+        tree = self.character_tree
+
+        def find(parent):
+            for node in tree.get_children(parent):
+                item = tree.item(node)
+                if category in item["tags"] and str(item["values"][0]) == name:
+                    return node
+                found = find(node)
+                if found:
+                    return found
+            return None
+
+        node = find("")
+        if node is None:
+            self.refresh_character_list()
+            node = find("")
+        if node is None:
+            return False
+        parent = tree.parent(node)
+        if parent:
+            tree.item(parent, open=True)
+        tree.selection_set([node])
+        tree.focus(node)
+        tree.see(node)
+        return True
+
     def refresh_character_list(self):
         log.debug('Refreshing Character list from the database...')
 
