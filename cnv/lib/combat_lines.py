@@ -9,9 +9,13 @@ A fight is seen in the combat log:
     You hit Galaxy Adjutant with your Dynamo for 43.2 points of Energy damage.
     Dragoon hits you with their Gatling Gun for 12 points of Lethal damage.
 
-An enemy with nothing recorded borrows a line recorded by another of its
-group (a Council Galaxy can use a line a Council Archon said), played in that
-one's voice.  As often as possible for now (see the limits below): never over another
+An enemy's own recorded lines come first.  One with none borrows a line
+recorded by another of its group, in that one's voice, but only when the
+group is clear from the fight (cnv/lib/group_detect.py): a Rikti Guardian
+gets a Rikti line, never a Circle of Thorns one.  When the group isn't
+clear, it stays quiet.
+
+As often as possible for now (see the limits below): never over another
 line, and no enemy or line again within 20 seconds.
 """
 import logging
@@ -24,6 +28,7 @@ from sqlalchemy import select
 
 import cnv.database.models as models
 import cnv.lib.settings as settings
+from cnv.lib.group_detect import GroupDetector, group_key
 
 log = logging.getLogger(__name__)
 
@@ -37,9 +42,18 @@ SAME_ENEMY_SECONDS = 20
 CHANCE = 1.0
 # a line, whoever says it, isn't heard again for this long
 LINE_REST_SECONDS = 20
+# the start of the line the Voices tab previews a voice with
+SAMPLE_LINE = "I have no record of what"
 # what an enemy has recorded is looked up again after this long, to take in
 # lines recorded since
 LOOKUP_SECONDS = 300
+
+# things in a fight that aren't anyone: they never speak
+NOT_SPEAKERS = re.compile(
+    r"\b(gas|machine|turret|pylon|generator|bomb|pod|portal|drone|flames?|"
+    r"mine|trap|totem|anchor|beacon|reactor|stabilizer|growth|spore|seeker|"
+    r"caltrops|tar patch|ice patch|crystal|bonfire)\b", re.IGNORECASE
+)
 
 _YOU_HIT = re.compile(
     r"^You hit (?P<name>.+?) with your .+? for [\d.,]+ points of .+ damage"
@@ -47,10 +61,6 @@ _YOU_HIT = re.compile(
 _HITS_YOU = re.compile(
     r"^(?P<name>.+?) hits you with their .+? for [\d.,]+ points of .+ damage"
 )
-
-
-def _group_key(group):
-    return re.sub(r"[^a-z0-9]", "", (group or "").lower())
 
 
 def enemy_in(line):
@@ -70,6 +80,15 @@ class CombatLines:
         self.last_by_enemy = {}   # name -> when they last spoke
         self.line_used = {}       # line -> when it was last played
         self.known = {}           # name -> (when looked up, [lines with a recording])
+        self.groups = {}          # group -> (when looked up, [lines with a recording])
+        self.detector = GroupDetector(now=now)
+        try:
+            self.detector.hero_names = set(self.player_names())
+            logdir = settings.get_config_key("logdir")
+            if logdir:
+                self.detector.learn_from_logs(logdir)
+        except Exception as err:
+            log.debug("Not learning enemy powers: %s", err)
 
     def _own_lines(self, session, character):
         """(speaker, line) for each line this NPC has a recording of."""
@@ -79,6 +98,8 @@ class CombatLines:
         ).all()
         for phrase in phrases:
             message, _ = models.get_translated(phrase.id)
+            if message and message.startswith(SAMPLE_LINE):
+                continue  # the Voices tab's preview line, not something they said
             if message and any(
                 os.path.exists(settings.get_cachefile(character.name, message, "npc", rank) + ".wav")
                 for rank in ("primary", "secondary")
@@ -88,10 +109,10 @@ class CombatLines:
 
     def recorded_lines(self, name):
         """
-        (speaker, line) pairs this enemy can be heard saying: their own
-        recorded lines, or when they have none, lines recorded by others of
-        their group (an enemy group: a friendly contact only says their own).
-        Each line is played as the one who recorded it.
+        (speaker, line) pairs this enemy can be heard saying: only lines
+        recorded for this very name.  (Borrowing from others of their group
+        went wrong where a name is used by more than one group: a Rikti
+        Guardian spoke a Circle of Thorns line.)
         """
         looked, lines = self.known.get(name, (None, None))
         if looked is not None and self.now() - looked < LOOKUP_SECONDS:
@@ -100,31 +121,35 @@ class CombatLines:
         try:
             with models.db() as session:
                 character = models.Character.get(name, "npc", session)
-                group = None
                 if character is not None:
                     lines = self._own_lines(session, character)
-                    group = character.group_name
-                if not lines and settings.is_enemy(name, group):
-                    group = (settings.get_npc_data(name) or {}).get("group_name") or group \
-                        or settings.group_from_title(name)
-                    if group:
-                        # the game data says "CircleOfThorns", the voices
-                        # may say "Circle of Thorns"
-                        key = _group_key(group)
-                        members = session.scalars(
-                            select(models.Character).where(
-                                models.Character.category == models.category_str2int("npc"),
-                            )
-                        ).all()
-                        for member in members:
-                            if _group_key(member.group_name) != key:
-                                continue
-                            if member.name not in settings.NARRATOR_DIRECTIONS \
-                                    and not settings.is_muted(member.name, "npc"):
-                                lines.extend(self._own_lines(session, member))
         except Exception as err:
             log.debug("No recorded lines for %s: %s", name, err)
         self.known[name] = (self.now(), lines)
+        return lines
+
+    def group_lines(self, group):
+        """(speaker, line) recorded by any NPC filed under this group."""
+        looked, lines = self.groups.get(group, (None, None))
+        if looked is not None and self.now() - looked < LOOKUP_SECONDS:
+            return lines
+        lines = []
+        try:
+            from cnv.lib.group_detect import data_group
+            with models.db() as session:
+                members = session.scalars(
+                    select(models.Character).where(
+                        models.Character.category == models.category_str2int("npc")
+                    )
+                ).all()
+                for member in members:
+                    if member.name in settings.NARRATOR_DIRECTIONS or settings.is_muted(member.name, "npc"):
+                        continue
+                    if data_group(member.name, member.group_name) == group:
+                        lines.extend(self._own_lines(session, member))
+        except Exception as err:
+            log.debug("No lines for group %s: %s", group, err)
+        self.groups[group] = (self.now(), lines)
         return lines
 
     def player_names(self):
@@ -148,10 +173,11 @@ class CombatLines:
         """
         A (speaker, line) for the enemy in this combat log line, or None when
         they shouldn't speak now.  The speaker is whoever recorded the line:
-        the enemy, or another of their group.
+        the enemy itself.
         """
+        self.detector.observe(log_line)
         name = enemy_in(log_line)
-        if not name or name == hero_name:
+        if not name or name == hero_name or NOT_SPEAKERS.search(name):
             return None
         if not settings.get_toggle(settings.taggify(TOGGLE), "on"):
             return None
@@ -165,8 +191,15 @@ class CombatLines:
             return None
 
         heroes = self.player_names()
+        own = self.recorded_lines(name)
+        how = "own"
+        if not own:
+            group, how = self.detector.group_of(name)
+            if not group:
+                return None
+            own = self.group_lines(group)
         lines = [
-            pair for pair in self.recorded_lines(name)
+            pair for pair in own
             if now - self.line_used.get(pair[1], -LINE_REST_SECONDS) >= LINE_REST_SECONDS
             # a line naming a hero ("Alex? Here?") is only heard
             # when the enemy really says it in chat, never as a combat line
@@ -180,6 +213,8 @@ class CombatLines:
             return None
 
         speaker, line = random.choice(lines)
+        if how != "own":
+            log.info("Combat line for %s borrowed from %s (group known by %s)", name, speaker, how)
         self.last_line = now
         self.last_by_enemy[name] = now
         self.line_used[line] = now

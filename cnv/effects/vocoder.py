@@ -1,5 +1,6 @@
 import logging
 
+import numpy as np
 import voicebox
 
 from cnv.effects.base import (
@@ -91,6 +92,18 @@ class Vocoder(EffectParameterEditor):
             resolution=1
         ).pack(side='top', fill='x', expand=True)
 
+        LScale(
+            self,
+            pname="mix",
+            label='Mix',
+            desc="How much of the robot sound: 1.0 is all robot, 0.5 half robot and half voice.",
+            default=1.0,
+            from_=0,
+            to=1,
+            digits=2,
+            resolution=0.05
+        ).pack(side='top', fill='x', expand=True)
+
     def get_effect(self):
         effect = voicebox.effects.Vocoder.build(
             carrier_freq=self.tkvars['carrier_freq'].get(),
@@ -100,6 +113,29 @@ class Vocoder(EffectParameterEditor):
             bandwidth=self.tkvars['bandwidth'].get(),
             bandpass_filter_order=self.tkvars['bandpass_filter_order'].get()
         )
-        return effect
+        mix = self.tkvars['mix'].get()
+        if mix >= 1:
+            return effect
+        return Blend(effect, mix)
+
+
+class Blend(voicebox.effects.Effect):
+    """An effect mixed with the voice as it was: mix 0.5 is half and half."""
+
+    def __init__(self, effect, mix):
+        self.effect = effect
+        self.mix = max(0.0, min(1.0, float(mix)))
+
+    def apply(self, audio):
+        dry = audio.signal.copy()
+        wet = self.effect(audio.copy(signal=audio.signal.copy())).signal
+        length = min(len(dry), len(wet))
+        # the vocoder comes out quieter than the voice: match their loudness
+        # so "half" sounds like half
+        dry_peak = float(np.max(np.abs(dry[:length]))) or 1.0
+        wet_peak = float(np.max(np.abs(wet[:length]))) or 1.0
+        wet = wet[:length] * (dry_peak / wet_peak)
+        signal = dry[:length] * (1 - self.mix) + wet * self.mix
+        return audio.copy(signal=signal)
 
 registry.add_effect('Vocoder', Vocoder)

@@ -223,6 +223,8 @@ CHAT_EXPANSIONS = {
     "msr": "Mothership Raid",
     "wst": "weekly strike target",
     "posi": "Positron",
+    "wl": "Winter Lord",
+    "inv": "invite",
     "tinpex": "Tin Mage and Apex",
     "hami": "Hamidon",
     "lvl": "level",
@@ -306,8 +308,18 @@ def fix_chat_typos(text):
     return _CHAT_TYPO_PATTERN.sub(fix, text)
 
 
+# a map location pasted into chat: "[-2614.3 6.0 2647.9]" (or with commas)
+COORDINATES_PATTERN = re.compile(
+    r"\[\s*-?\d+(?:\.\d+)?(?:[\s,]+-?\d+(?:\.\d+)?){1,2}\s*\]"
+)
+
+
 def expand_chat_patterns(text):
-    """ "DFB LF4M 6/8" -> "DFB looking for 4 more 6 of 8" (the words come after) """
+    """
+    "DFB LF4M 6/8" -> "DFB looking for 4 more 6 of 8" (the words come after);
+    map coordinates in square brackets are read as "here".
+    """
+    text = COORDINATES_PATTERN.sub("here", text or "")
     for pattern, replacement in CHAT_EXPANSION_PATTERNS:
         text = pattern.sub(replacement, text or "")
     return text
@@ -943,6 +955,9 @@ def get_accent_tag(character_name, group_name=None):
 # How players' chat is read by an engine that can be told (OpenAI's
 # gpt-4o-mini-tts).  Plain words, not square brackets.  Set it to "" for a
 # neutral read.
+# player voices are sped up this much, keeping their pitch (1.4 = 40% faster)
+PLAYER_SPEED = 1.4
+
 PLAYER_DELIVERY = (
     "Speak like a confident comic-book superhero chatting with teammates: "
     "lively, expressive and upbeat, at a natural pace."

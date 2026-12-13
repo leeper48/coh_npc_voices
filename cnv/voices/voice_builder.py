@@ -31,6 +31,28 @@ ENGINE_OVERRIDE = {}
 BACKGROUND_ENGINES = ("Eleven Labs", "OpenAI")
 
 
+class Speed(voicebox.effects.Effect):
+    """Faster (or slower) without changing the pitch: 1.1 is 10% faster."""
+
+    def __init__(self, factor):
+        self.factor = factor
+
+    def apply(self, audio):
+        import numpy as np
+        import pedalboard
+        signal = np.asarray(audio.signal, dtype=np.float32)
+        faster = pedalboard.time_stretch(signal[np.newaxis, :], audio.sample_rate,
+                                         stretch_factor=self.factor)
+        return audio.copy(signal=faster[0])
+
+
+def speed_effects(character):
+    """Player voices are a little faster (settings.PLAYER_SPEED); first in line."""
+    if character.category == PLAYER_CATEGORY and settings.PLAYER_SPEED != 1:
+        return [Speed(settings.PLAYER_SPEED)]
+    return []
+
+
 def prepare(character, message, session):
     """
     Get everything ready to record this line with the character's own engine,
@@ -45,7 +67,7 @@ def prepare(character, message, session):
     if character.engine not in BACKGROUND_ENGINES or ENGINE_OVERRIDE.get(character.engine, False):
         return None
 
-    effect_list = []
+    effect_list = speed_effects(character)
     for effect in session.scalars(
         select(models.Effects).where(models.Effects.character_id == character.id)
     ).all():
@@ -92,7 +114,7 @@ def create(character, message, session):
         )
     ).all()
     
-    effect_list = []
+    effect_list = speed_effects(character)
     for effect in voice_effects:
         log.debug(f'Adding effect {effect} found in the database')
         effect_class = effect_registry.get_effect(effect.effect_name)
