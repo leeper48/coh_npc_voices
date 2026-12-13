@@ -165,6 +165,9 @@ def main():
     # Alt+V shows and hides the window, from the game too
     from cnv.lib import hotkey
     hotkey.start()
+    # RB locks the cursor to the main screen, Win+Insert / Ctrl+Insert free it
+    from cnv.lib import cursor_lock
+    cursor_lock.start()
 
     while not EXIT:
         hotkey.check(root, mtv.tabdict['Character'].chatter.attach_if_not)

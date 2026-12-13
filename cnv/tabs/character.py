@@ -706,7 +706,26 @@ class Chatter(ctk.CTkFrame):
         ctk.CTkLabel(
             frame, text="(a separate app, not this voice tool)", text_color="gray60",
         ).pack(side="left", padx=(0, 4))
+        self.lock_button(frame).pack(side="right", padx=4)
         return frame
+
+    def lock_button(self, parent):
+        """Cursor lock on or off (Win+Insert or Ctrl+Insert unlock), showing which."""
+        from cnv.lib import cursor_lock
+        button = ctk.CTkButton(parent, width=150, command=lambda: cursor_lock.set_locked(
+            not cursor_lock.locked.is_set()
+        ))
+
+        def show():
+            if cursor_lock.locked.is_set():
+                button.configure(text="Unlock Cursor", fg_color="#007a7a", hover_color="#009999")
+            else:
+                button.configure(text="Lock Cursor", fg_color=["#3a7ebf", "#1f538d"],
+                                 hover_color=["#325882", "#14375e"])
+            button.after(250, show)
+
+        show()
+        return button
 
     @staticmethod
     def short_scrollbar(frame):

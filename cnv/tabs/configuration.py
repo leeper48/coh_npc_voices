@@ -34,6 +34,9 @@ TOGGLES = [
     ("Speak League", "on"),
     ("Speak Tell", "on"),
     ("Speak NPC", "on"),
+    ("Speak Combat Lines", "on"),
+    ("Lock Cursor With RB", "on"),
+    ("RB Brings Game to Front", "on"),
     ("Speak Zone Events", "on"),
     ("Speak Broadcast", "on"),
 ]

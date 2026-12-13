@@ -19,6 +19,7 @@ from rich.console import Console
 from rich.panel import Panel
 
 import cnv.lib.settings as settings
+from cnv.lib.combat_lines import CombatLines
 import pygame
 import pythoncom
 from pedalboard.io import AudioFile
@@ -140,6 +141,19 @@ def trim_waiting(waiting, limit=None):
         else:
             index += 1
     return skipped
+
+
+# A fifth item on a queued line: play it only if it is already recorded,
+# and only when nothing else is being said (combat lines, see
+# cnv/lib/combat_lines.py).  Never sent to ElevenLabs.
+RECORDED_ONLY = "recorded only"
+
+
+def is_recorded_only(raw_message):
+    try:
+        return len(raw_message) > 4 and raw_message[4] == RECORDED_ONLY
+    except TypeError:
+        return False
 
 
 # How often the game's log is checked for new lines, and the speech queue
@@ -310,6 +324,12 @@ class TightTTS(threading.Thread):
 
             while not self.speaking_queue.empty():
                 incoming = self.speaking_queue.get()
+                if is_recorded_only(incoming) and (
+                    waiting or ahead or any(c.get_busy() for c in self.channels[1:3])
+                ):
+                    # a combat line is a filler: never in the way of a real one
+                    log.debug('[TightTTS] Something else is being said, dropping combat line %s', incoming)
+                    continue
                 if is_repeat(recent, incoming):
                     log.info('[TightTTS] Said a moment ago, skipping: %s', incoming)
                 else:
@@ -384,6 +404,17 @@ class TightTTS(threading.Thread):
         if category_str not in ["npc", "player", "system"]:
             log.error("[TightTTS] invalid category: %s", category_str)
             return None
+
+        if is_recorded_only(raw_message):
+            job = {
+                'name': name, 'message': message, 'category': category_str,
+                'volume': volume, 'recording': None, 'arrived': time.monotonic(),
+            }
+            if self.find_clip(job) is None:
+                log.debug('[TightTTS] Combat line not recorded, not saying it: %s', raw_message)
+                return None
+            log.info('[TightTTS] Combat line: %s: %s', name, message)
+            return job
 
         phrase_id = models.get_or_create_phrase_id(name, category_str, message)
         message, is_translated = models.get_translated(phrase_id)
@@ -708,6 +739,8 @@ class LogStream:
         """
         self.logdir = logdir
         self.hero = None
+        # enemies you fight now and then say a line they've said before
+        self.combat_lines = CombatLines()
         # who is (as far as we know) currently speaking as CAPTION ?
         self.caption_speaker = None
         self.caption_color_to_speaker = {}
@@ -1302,6 +1335,16 @@ Ten missions, ends in fight against AV Vandal'''
                             self.channel_messager(lstring, line_string)
                             log.debug('Returned from channel_messager()')
                             continue
+
+                        if settings.get_toggle(settings.taggify('Speak NPC'), 'on'):
+                            # not "continue": the damage tables still want this line
+                            found = self.combat_lines.line_for(
+                                line_string, self.hero.name if self.hero else None
+                            )
+                            if found:
+                                self.speaking_queue.put(
+                                    (found[0], found[1], "npc", 1.0, RECORDED_ONLY)
+                                )
 
                         if self.ZONE_EVENT_PATTERN.match(line_string) and settings.get_toggle(
                             settings.taggify('Speak Zone Events'), 'on'
