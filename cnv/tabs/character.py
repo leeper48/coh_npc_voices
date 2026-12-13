@@ -636,12 +636,16 @@ class Chatter(ctk.CTkFrame):
         )
         if settings.get_toggle(settings.taggify('Speak Broadcast'), 'on'):
             self.broadcast_switch.select()
-        self.broadcast_switch.grid(column=1, row=0, sticky="e", padx=8)
+        self.broadcast_switch.grid(column=2, row=0, sticky="e", padx=8)
+        # the lists keep themselves current; this redraws both on demand
+        ctk.CTkButton(
+            self.players_frame, text="Refresh", width=80, command=self.refresh_lists
+        ).grid(column=1, row=0, sticky="e", padx=8)
         # the rows scroll, so the list can be longer than what fits
         self.players_rows = ctk.CTkScrollableFrame(
             self.players_frame, height=self.LIST_HEIGHT, fg_color="transparent"
         )
-        self.players_rows.grid(column=0, row=1, columnspan=2, sticky="ew")
+        self.players_rows.grid(column=0, row=1, columnspan=3, sticky="ew")
         self.short_scrollbar(self.players_rows)
         self.players_rows.columnconfigure(2, weight=1)
         self.players_shown = None
@@ -801,6 +805,17 @@ class Chatter(ctk.CTkFrame):
         self.players_shown = None  # redraw with the new voice
         self.refresh_players_now()
         self.after(300, self.record_pending)
+
+    def refresh_lists(self):
+        """The Refresh button: read both lists again and redraw them."""
+        try:
+            self.refresh_players_now()
+            npcs = player_voice.recent_npcs(self.NPCS_SHOWN)
+            self.npcs_shown = npcs
+            self.draw_npcs(npcs)
+            log.info('Lists refreshed: %s players, %s NPCs', len(self.players_shown), len(npcs))
+        except Exception as err:
+            log.warning('Could not refresh the lists: %s', err)
 
     def refresh_players_now(self):
         hero = models.get_hero()

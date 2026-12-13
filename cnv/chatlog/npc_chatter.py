@@ -422,6 +422,10 @@ class TightTTS(threading.Thread):
             with models.db() as session:
                 character = models.Character.get(name, category_str, session)
                 models.update_character_last_spoke(character.id, session)
+                # saved here: nothing later does it for a line that was
+                # recorded on the side, and the lists on the Character tab
+                # go by this time
+                session.commit()
                 if wav_fn is None:
                     # speaks "message" as character into the clip library,
                     # with the second engine if the first one fails
