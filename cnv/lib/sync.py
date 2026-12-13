@@ -55,6 +55,7 @@ SHARED_FILES = (
     "openai.key",
     "gamerspeak.json",
     "elevenlabs_usage.json",
+    "openai_usage.json",
 )
 # entries of config.json that belong to one PC and are never shared
 LOCAL_CONFIG_KEYS = ("logdir", "clip_library_dir", "sync_dir")
@@ -130,6 +131,8 @@ def _same_content(source, target):
 
 
 USAGE_FILE = "elevenlabs_usage.json"
+# counts kept by PC, merged rather than replaced
+USAGE_FILES = (USAGE_FILE, "openai_usage.json")
 
 
 def _merge_usage(shared, local, into):
@@ -208,7 +211,7 @@ def _fingerprint():
     """
     marks = []
     for name in (DATABASE, CONFIG_FILE) + SHARED_FILES:
-        if name == "elevenlabs_usage.json":
+        if name in USAGE_FILES:
             continue
         try:
             info = os.stat(_local(name))
@@ -281,7 +284,7 @@ def send(reason=""):
                 copied, removed = copied + c, removed + r
 
             for name in SHARED_FILES:
-                if name == USAGE_FILE:
+                if name in USAGE_FILES:
                     _merge_usage(os.path.join(folder, name), _local(name), into=os.path.join(folder, name))
                     continue
                 if os.path.exists(_local(name)) and not _same_content(_local(name), os.path.join(folder, name)):
@@ -389,7 +392,7 @@ def receive(before_database=None):
 
             for name in SHARED_FILES:
                 shared = os.path.join(folder, name)
-                if name == USAGE_FILE:
+                if name in USAGE_FILES:
                     _merge_usage(shared, _local(name), into=_local(name))
                     continue
                 if os.path.exists(shared) and not _same_content(shared, _local(name)):

@@ -64,7 +64,11 @@ TITLE_CHECK_SECONDS = 0.5
 XINPUT_Y = 0x8000
 
 OUT = re.compile(r"You focus your electrical powers to form a Voltaic Sentinel!")
-GONE = re.compile(r"Shutting off Voltaic Sentinel\.|Welcome to City of Heroes, |Passcode accepted for ")
+# A mezz (sleep, stun, hold) drops the Sentinel without a word, but a few
+# seconds later the game always says it has recharged, and it never says so
+# while the Sentinel is out.
+GONE = re.compile(r"Shutting off Voltaic Sentinel\.|Voltaic Sentinel is recharged\.|"
+                  r"Welcome to City of Heroes, |Passcode accepted for ")
 
 user32 = ctypes.windll.user32
 

@@ -16,6 +16,7 @@ from cnv.lib import settings
 from cnv.lib import usage
 from cnv.lib import player_voice
 from cnv.lib import icons
+from cnv.lib.tooltip import Tip
 from pygame import mixer
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
@@ -587,6 +588,64 @@ class ChatterService:
         log.error('tail() exited')
 
 
+class UsageRing(ctk.CTkFrame):
+    """
+    "ElevenLabs" and a ring that fills as the plan's credits are used: blue,
+    then amber from WARN_AT, red from ALERT_AT.  The figures show on hover.
+    """
+    SIZE = 22
+    WIDTH = 4
+    WARN_AT = 0.75
+    ALERT_AT = 0.90
+    TRACK = "#4a4a4a"
+    COLORS = ("#3b8ed0", "#e0a030", "#e0483e")
+
+    def __init__(self, parent, name="ElevenLabs"):
+        super().__init__(parent, fg_color="transparent")
+        ctk.CTkLabel(self, text=name).pack(side="left", padx=(0, 6))
+        self.ring = tk.Canvas(self, width=self.SIZE, height=self.SIZE, highlightthickness=0, bd=0,
+                              bg=self._background(parent))
+        self.ring.pack(side="left")
+        self.draw(None)
+
+    @staticmethod
+    def _background(widget):
+        while widget is not None:
+            try:
+                color = widget.cget("fg_color")
+            except (ValueError, tk.TclError):
+                color = None
+            if color and color != "transparent":
+                return widget._apply_appearance_mode(color)
+            widget = widget.master
+        return "#2b2b2b"
+
+    def draw(self, share):
+        canvas = self.ring
+        canvas.delete("all")
+        pad = self.WIDTH / 2.0 + 1
+        box = (pad, pad, self.SIZE - pad, self.SIZE - pad)
+        canvas.create_oval(*box, outline=self.TRACK, width=self.WIDTH)
+        if share is None:
+            return  # not known: an empty ring
+        color = self.COLORS[0] if share < self.WARN_AT else self.COLORS[1] if share < self.ALERT_AT else self.COLORS[2]
+        if share >= 0.999:
+            canvas.create_oval(*box, outline=color, width=self.WIDTH)
+            return
+        # from the top, clockwise, as a curved line (Tk's own arcs draw a
+        # whole circle when they're very short); at least a dot so it shows
+        import math
+        centre = self.SIZE / 2.0
+        radius = centre - pad
+        degrees = max(8.0, 360 * share)
+        steps = max(2, int(degrees / 6))
+        points = []
+        for step in range(steps + 1):
+            angle = math.radians(-90 + degrees * step / steps)
+            points += [centre + radius * math.cos(angle), centre + radius * math.sin(angle)]
+        canvas.create_line(*points, fill=color, width=self.WIDTH, capstyle="round", smooth=True)
+
+
 class Chatter(ctk.CTkFrame):
     attach_label = 'Attach to Log'
     detach_label = "Detach from Log"
@@ -616,9 +675,17 @@ class Chatter(ctk.CTkFrame):
         self.usage_text = tk.StringVar(value=usage.summary())
         self.usage_account = None
         self.usage_account_checked = 0
-        ctk.CTkLabel(
-            self, textvariable=self.usage_text, anchor="e"
-        ).grid(column=1, row=0, sticky="e", padx=10)
+        rings = ctk.CTkFrame(self, fg_color="transparent")
+        rings.grid(column=1, row=0, sticky="e", padx=10)
+        self.usage_ring = UsageRing(rings)
+        self.usage_ring.pack(side="left", padx=(0, 14))
+        Tip(self.usage_ring, self.usage_text.get)
+        Tip(self.usage_ring.ring, self.usage_text.get)
+        self.openai_text = tk.StringVar(value=usage.openai_summary())
+        self.openai_ring = UsageRing(rings, "OpenAI")
+        self.openai_ring.pack(side="left")
+        Tip(self.openai_ring, self.openai_text.get)
+        Tip(self.openai_ring.ring, self.openai_text.get)
         self.after(3000, self.refresh_usage)
 
         # the players most recently given a voice, each with a male / female
@@ -952,6 +1019,9 @@ class Chatter(ctk.CTkFrame):
                 self.usage_account_checked = time.monotonic()
                 threading.Thread(target=self.fetch_usage_account, daemon=True).start()
             self.usage_text.set(usage.summary(self.usage_account))
+            self.usage_ring.draw(usage.share_used(self.usage_account))
+            self.openai_text.set(usage.openai_summary())
+            self.openai_ring.draw(usage.openai_share_used())
         except Exception as err:
             log.warning('Could not refresh ElevenLabs usage: %s', err)
         self.after(self.USAGE_EVERY_MS, self.refresh_usage)

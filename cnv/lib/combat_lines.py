@@ -49,10 +49,19 @@ SAMPLE_LINE = "I have no record of what"
 LOOKUP_SECONDS = 300
 
 # things in a fight that aren't anyone: they never speak
+# An enemy with no recorded lines of its own may say another member of its
+# group's line.  Off: a borrowed line is the other character's recording, in
+# their voice (a husk would speak as Elder of Death), so each enemy only says
+# what it has said itself.
+BORROW_FROM_GROUP = False
+
 NOT_SPEAKERS = re.compile(
     r"\b(gas|machine|turret|pylon|generator|bomb|pod|portal|drone|flames?|"
     r"mine|trap|totem|anchor|beacon|reactor|stabilizer|growth|spore|seeker|"
-    r"caltrops|tar patch|ice patch|crystal|bonfire)\b", re.IGNORECASE
+    r"caltrops|tar patch|ice patch|crystal|bonfire|"
+    # Banished Pantheon: the coffins husks come out of, and the husks
+    # themselves (mindless mummies)
+    r"chamber|husk)\b", re.IGNORECASE
 )
 
 _YOU_HIT = re.compile(
@@ -193,7 +202,7 @@ class CombatLines:
         heroes = self.player_names()
         own = self.recorded_lines(name)
         how = "own"
-        if not own:
+        if not own and BORROW_FROM_GROUP:
             group, how = self.detector.group_of(name)
             if not group:
                 return None

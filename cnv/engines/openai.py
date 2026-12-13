@@ -247,6 +247,12 @@ class ttsOpenAI(voicebox.tts.TTS):
             raise
 
         try:
+            from cnv.lib import usage
+            usage.record_openai(self.model, len(text), len(samples) / 24000.0)
+        except Exception as e:
+            log.warning(f"Could not count OpenAI usage: {e}")
+
+        try:
             v = voicebox.tts.utils.get_audio_from_samples(
                 samples,
                 24000

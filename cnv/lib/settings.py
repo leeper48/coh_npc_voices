@@ -1128,6 +1128,11 @@ KIND_RULES = {
         "names": re.compile(
             r"\b(ghosts?|spirits?|spectres?|specters?|spectral|phantoms?|apparitions?|wraiths?"
             r"|banshees?|poltergeists?|souls?|echo of)\b", re.I),
+        # names that are ghosts only in one group: (group, name)
+        "in_group": (
+            # the Banished Pantheon's totems hold the spirits of the dead
+            (re.compile(r"^banished ?pantheon", re.I), re.compile(r"\btotems?\b", re.I)),
+        ),
         "not": re.compile(
             r"\bppd\b|wolf spider|p\.e\.a\.c\.e|\b(tree|ship|portal|panther|ink|guide|master|mage"
             r"|decoy|beast|soulless|fire spirit)\b", re.I),
@@ -1157,6 +1162,9 @@ def is_kind(kind, character_name, group_name=None):
         return False
     if group_name.startswith("(wiki"):
         return False  # named people from the wiki: set these by hand
+    for group_pattern, name_pattern in rules.get("in_group", ()):
+        if group_pattern.search(group_name) and name_pattern.search(name):
+            return True
     return bool(rules["groups"].search(group_name) or rules["names"].search(name))
 
 

@@ -11,6 +11,7 @@ import tkinter as tk
 import customtkinter as ctk
 
 from cnv.lib import power_icons
+from cnv.lib.tooltip import Tip
 
 log = logging.getLogger(__name__)
 
@@ -219,29 +220,5 @@ class MacrosTab(ctk.CTkFrame):
                             relief="flat")
             cell.grid(column=index % COLUMNS, row=index // COLUMNS, padx=2, pady=2)
             cell.bind("<Button-1>", lambda _e, n=name: self.pick(n))
-            _Tip(cell, power_icons.readable(name))
+            Tip(cell, power_icons.readable(name))
 
-
-class _Tip:
-    """The icon's name in a small box while the mouse is over it."""
-
-    def __init__(self, widget, text):
-        self.widget, self.text, self.window = widget, text, None
-        widget.bind("<Enter>", self.show, add="+")
-        widget.bind("<Leave>", self.hide, add="+")
-
-    def show(self, _event=None):
-        if self.window:
-            return
-        x = self.widget.winfo_rootx() + 20
-        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 2
-        self.window = tk.Toplevel(self.widget)
-        self.window.wm_overrideredirect(True)
-        self.window.wm_geometry("+%d+%d" % (x, y))
-        tk.Label(self.window, text=self.text, bg="#ffffe0", fg="black", relief="solid", bd=1,
-                 padx=4, pady=1).pack()
-
-    def hide(self, _event=None):
-        if self.window:
-            self.window.destroy()
-            self.window = None
