@@ -55,6 +55,14 @@ LOOKUP_SECONDS = 300
 # what it has said itself.
 BORROW_FROM_GROUP = False
 
+# Death calls: now and then a defeated enemy lets out one of these, in its
+# own voice.  Each name only ever has DEATH_CALLS_PER_NAME of them recorded,
+# to keep ElevenLabs costs down; after that it picks from those.
+DEATH_CALLS = settings.DEATH_CALLS
+DEATH_CALLS_PER_NAME = 2
+DEATH_CALL_CHANCE = 1.0
+_DEFEATED = re.compile(r"^You have defeated (.+?)\.?$")
+
 NOT_SPEAKERS = re.compile(
     r"\b(gas|machine|turret|pylon|generator|bomb|pod|portal|drone|flames?|"
     r"mine|trap|totem|anchor|beacon|reactor|stabilizer|growth|spore|seeker|"
@@ -109,6 +117,8 @@ class CombatLines:
             message, _ = models.get_translated(phrase.id)
             if message and message.startswith(SAMPLE_LINE):
                 continue  # the Voices tab's preview line, not something they said
+            if message in DEATH_CALLS:
+                continue  # only heard when they go down
             if message and any(
                 os.path.exists(settings.get_cachefile(character.name, message, "npc", rank) + ".wav")
                 for rank in ("primary", "secondary")
@@ -177,6 +187,33 @@ class CombatLines:
             log.debug("No player names: %s", err)
         self.known[None] = (self.now(), names)
         return names
+
+    def death_call_for(self, log_line, hero_name=None):
+        """
+        A (name, call) when this line is a defeat and this one gets a death
+        call (every defeat, at DEATH_CALL_CHANCE 1.0), or None.  The call may still need
+        recording: it is queued like anything else the NPC says.
+        """
+        found = _DEFEATED.match(log_line.strip())
+        if not found:
+            return None
+        name = found.group(1).strip()
+        if not name or name == hero_name or NOT_SPEAKERS.search(name):
+            return None
+        if not settings.get_toggle(settings.taggify(TOGGLE), "on"):
+            return None
+        if settings.is_muted(name, "npc") or name in settings.NARRATOR_DIRECTIONS:
+            return None
+        if name in self.player_names():
+            return None
+        if self.chance() >= DEATH_CALL_CHANCE:
+            return None
+        recorded = [
+            call for call in DEATH_CALLS
+            if os.path.exists(settings.get_cachefile(name, call, "npc", "primary") + ".wav")
+        ]
+        pool = recorded if len(recorded) >= DEATH_CALLS_PER_NAME else DEATH_CALLS
+        return name, random.choice(pool)
 
     def line_for(self, log_line, hero_name=None):
         """

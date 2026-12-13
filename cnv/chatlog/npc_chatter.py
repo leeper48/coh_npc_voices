@@ -20,6 +20,7 @@ from rich.panel import Panel
 
 import cnv.lib.settings as settings
 from cnv.lib.combat_lines import CombatLines
+from cnv.database import db_lock
 import pygame
 import pythoncom
 from pedalboard.io import AudioFile
@@ -64,6 +65,12 @@ else:
 # one before it to finish.  False: speakers are spread over several channels
 # and can talk over each other (system announcements always have their own).
 ONE_VOICE_AT_A_TIME = True
+# channels for death calls, which play over dialog and over each other
+SFX_CHANNELS = 4
+# robots' death calls play this loud (1.0 is normal)
+ROBOT_DEATH_CALL_VOLUME = 0.7
+# setting up a death call's first recording can find the window busy: tries
+SFX_SETUP_TRIES = 6
 
 # With ONE_VOICE_AT_A_TIME, how much of a line the next one may talk over:
 # 0.5 lets the next line start once half of the current one has been heard,
@@ -157,7 +164,7 @@ def is_recorded_only(raw_message):
 
 
 # A ding before each combat line, so they can be told from chat.
-COMBAT_DING = True
+COMBAT_DING = False
 
 
 def combat_ding():
@@ -321,7 +328,13 @@ class TightTTS(threading.Thread):
         log.info('[TightTTS] !! TightTTS is RUNNING !!')
         
         pygame.mixer.init()
-        pygame.mixer.set_num_channels(8)
+        pygame.mixer.set_num_channels(8 + SFX_CHANNELS)
+        # death calls play on channels of their own, over everything else
+        self.sfx_channels = [pygame.mixer.Channel(8 + i) for i in range(SFX_CHANNELS)]
+        # death calls being recorded: (future, job)
+        self.sfx_pending = []
+        # death calls to set up again: (when, message with a try count)
+        self.sfx_retry = []
 
         self.channels = [
             pygame.mixer.Channel(0),
@@ -335,22 +348,29 @@ class TightTTS(threading.Thread):
         ]
 
         pythoncom.CoInitialize()
+        self.db_busy_logged = None
         # lines we have taken off speaking_queue but not started on, oldest first
         waiting = []
         # lines being got ready (found on disk, or being recorded on another
         # thread), oldest first.  They are spoken in this order.
         ahead = []
         recorders = ThreadPoolExecutor(max_workers=RECORD_AHEAD, thread_name_prefix="record")
+        # what comes in is sorted here: death calls are played at once (on a
+        # thread of their own, so a line being said doesn't hold them up),
+        # everything else goes to self.lines for this loop
+        self.lines = queue.Queue()
+        threading.Thread(target=self.sort_incoming, args=(recorders,), daemon=True,
+                         name="sfx").start()
         # words of recently spoken lines -> when, for REPEAT_WINDOW_SECONDS
         recent = {}
         
         while True:
             log.debug('[TightTTS] Top of True')
-            while self.speaking_queue.empty() and not waiting and not ahead:
+            while self.lines.empty() and not waiting and not ahead:
                 time.sleep(LOG_CHECK_SECONDS)
 
-            while not self.speaking_queue.empty():
-                incoming = self.speaking_queue.get()
+            while not self.lines.empty():
+                incoming = self.lines.get()
                 if is_recorded_only(incoming) and (
                     waiting or ahead or any(c.get_busy() for c in self.channels[1:3])
                 ):
@@ -366,9 +386,21 @@ class TightTTS(threading.Thread):
                 for skipped in trim_waiting(waiting):
                     log.info('[TightTTS] Too many lines waiting, skipping: %s', skipped)
 
+            # another program is writing to the database: start nothing new
+            # (getting a line ready writes to it) until it is done
+            busy = db_lock.held() if waiting else None
+            if busy != self.db_busy_logged:
+                if busy:
+                    log.info('[TightTTS] Waiting: %s is writing to the database', busy)
+                else:
+                    log.info('[TightTTS] The database is free again')
+                self.db_busy_logged = busy
+            if busy:
+                time.sleep(0.5)
+
             # start on the next lines while the ones before them are
             # recorded and spoken
-            while waiting and len(ahead) < RECORD_AHEAD:
+            while waiting and not busy and len(ahead) < RECORD_AHEAD:
                 try:
                     job = self.get_ready(waiting.pop(0), recorders)
                 except Exception as err:
@@ -411,6 +443,118 @@ class TightTTS(threading.Thread):
                             output.write(input.read(1024))
                 return wav_fn
         return None
+
+    def sort_incoming(self, recorders):
+        while True:
+            try:
+                # the speaking queue is a multiprocessing SimpleQueue: no
+                # timeout on get(), so look before taking
+                if self.speaking_queue.empty():
+                    incoming = None
+                    time.sleep(0.05)
+                else:
+                    incoming = self.speaking_queue.get()
+            except Exception as err:
+                log.warning('[TightTTS] Could not read the speaking queue: %s', err)
+                time.sleep(0.5)
+                continue
+            try:
+                if incoming is not None:
+                    if self.is_sfx(incoming):
+                        # a death call: heard at once, over whatever is being said
+                        self.start_sfx(incoming, recorders)
+                    else:
+                        self.lines.put(incoming)
+                self.play_recorded_sfx(recorders)
+            except Exception as err:
+                log.warning('[TightTTS] Could not handle %s: %s', incoming, err)
+
+    @staticmethod
+    def is_sfx(raw_message):
+        try:
+            return settings.is_death_call(raw_message[1])
+        except (TypeError, IndexError):
+            return False
+
+    def start_sfx(self, raw_message, recorders):
+        """Play a death call now, or record it on the side and play it when it's ready."""
+        name, message, category_str = raw_message[:3]
+        job = {'name': name, 'message': message, 'category': category_str}
+        wav_fn = self.find_clip(job)
+        if wav_fn:
+            self.play_sfx(wav_fn, name)
+            return
+        if db_lock.held():
+            log.info('[TightTTS] Database busy, skipping a new death call: %s', raw_message)
+            return
+        if any(other['name'] == name for _, other in self.sfx_pending) or any(
+            other[0] == name for _, other in self.sfx_retry
+        ) and len(raw_message) <= 4:
+            # one first recording at a time for a name: four of them going
+            # down together must not record four different calls
+            return
+        # set up here, the way get_ready() does for any line (making a new
+        # character's voice settings can't be done from a recording thread);
+        # only the recording itself goes to the other thread
+        try:
+            models.get_or_create_phrase_id(name, category_str, message)  # makes the character if new
+            with models.db() as session:
+                character = models.Character.get(name, category_str, session)
+                record = voice_builder.prepare(character, message, session)
+        except RuntimeError as err:
+            # "main thread is not in main loop": the window was busy for a
+            # moment.  Try again shortly rather than lose the call.
+            tries = raw_message[4] if len(raw_message) > 4 else 0
+            if tries < SFX_SETUP_TRIES:
+                self.sfx_retry.append((time.monotonic() + 0.5, tuple(raw_message[:4]) + (tries + 1,)))
+            else:
+                log.warning('[TightTTS] Could not set up death call %s: %s', job, err)
+            return
+        except Exception as err:
+            log.warning('[TightTTS] Could not set up death call %s: %s', job, err)
+            return
+        if record is None:
+            log.info('[TightTTS] Death call for %s needs its engine in the foreground, skipping', name)
+            return
+        self.sfx_pending.append((recorders.submit(record), job))
+
+    def play_recorded_sfx(self, recorders=None):
+        """Death calls whose recording has finished: play them."""
+        now = time.monotonic()
+        for item in list(self.sfx_retry):
+            when, raw_message = item
+            if now >= when and recorders is not None:
+                self.sfx_retry.remove(item)
+                self.start_sfx(raw_message, recorders)
+        for item in list(self.sfx_pending):
+            future, job = item
+            if not future.done():
+                continue
+            self.sfx_pending.remove(item)
+            if future.exception() is not None:
+                log.warning('[TightTTS] Could not record death call %s: %r', job, future.exception())
+                continue
+            wav_fn = self.find_clip(job)
+            if wav_fn:
+                self.play_sfx(wav_fn, job['name'])
+
+    def play_sfx(self, wav_fn, name=None):
+        """On a free effects channel, or the one that has played longest."""
+        try:
+            sound = pygame.mixer.Sound(file=wav_fn)
+            if name and settings.is_robot(name):
+                # the robot effects make a death call harsh: quieter
+                sound.set_volume(ROBOT_DEATH_CALL_VOLUME)
+            channel = next((c for c in self.sfx_channels if not c.get_busy()), None)
+            if channel is None:
+                channel = self.sfx_channels[self.sfx_next % len(self.sfx_channels)]
+                self.sfx_next += 1
+            channel.play(sound)
+            log.info('[TightTTS] Death call: %s', wav_fn)
+        except Exception as err:
+            log.warning('[TightTTS] Could not play death call %s: %s', wav_fn, err)
+
+    sfx_next = 0
 
     def get_ready(self, raw_message, recorders):
         """
@@ -743,6 +887,14 @@ class LogStream:
             'enabled': settings.get_toggle(settings.taggify('Speak Zone Events'), 'on'),
             'name': "npc",
             'parser': 'zone_event_parser'
+        },
+        # Rikti invasions: "WARNING: Rikti ships have been detected heading
+        # for Talos Island."
+        'Vanguard': {
+            'enabled': settings.get_toggle(settings.taggify('Speak Zone Events'), 'on'),
+            'toggle': ('Speak Zone Events', 'on'),
+            'name': "npc",
+            'parser': 'zone_event_parser'
         }
     }
 
@@ -752,6 +904,15 @@ class LogStream:
     ZONE_EVENT_PATTERN = re.compile(
         r"^.{1,60} has (appeared|unleashed an? .{1,40}) in .{1,40}[.!]?$"
     )
+    # "Alex has unleashed a Winter Lord in Steel Canyon!" is said as "Winter
+    # Lord in Steel Canyon!": without the player's name one recording serves
+    # every time that giant comes to that zone
+    UNLEASHED = re.compile(r"^.{1,60} has unleashed an? (.{1,40} in .{1,40}[.!]?)$")
+
+    @classmethod
+    def zone_event_words(cls, line):
+        found = cls.UNLEASHED.match(line)
+        return found.group(1) if found else line
 
     def __init__(
         self,
@@ -1377,12 +1538,19 @@ Ten missions, ends in fight against AV Vandal'''
                                 self.speaking_queue.put(
                                     (found[0], found[1], "npc", 1.0, RECORDED_ONLY)
                                 )
+                            death = self.combat_lines.death_call_for(
+                                line_string, self.hero.name if self.hero else None
+                            )
+                            if death:
+                                log.info('Death call: %s: %s', death[0], death[1])
+                                self.speaking_queue.put((death[0], death[1], "npc", 1.0))
 
                         if self.ZONE_EVENT_PATTERN.match(line_string) and settings.get_toggle(
                             settings.taggify('Speak Zone Events'), 'on'
                         ):
                             self.speaking_queue.put(
-                                (settings.ZONE_EVENT_SPEAKER, plainstring(line_string), "npc",
+                                (settings.ZONE_EVENT_SPEAKER,
+                                 plainstring(self.zone_event_words(line_string)), "npc",
                                  settings.ZONE_EVENT_VOLUME)
                             )
                             continue

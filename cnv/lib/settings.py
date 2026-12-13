@@ -165,7 +165,7 @@ NPC_MUTE_CHANNELS = ("NPC", "Caption")
 # Channels spoken quieter than everything else; 1.0 is normal.
 # zone events (the police band and the lines with no channel) are this loud
 ZONE_EVENT_VOLUME = 0.7
-CHANNEL_VOLUME = {"Broadcast": 0.6, "PPD": ZONE_EVENT_VOLUME}
+CHANNEL_VOLUME = {"Broadcast": 0.6, "PPD": ZONE_EVENT_VOLUME, "Vanguard": ZONE_EVENT_VOLUME}
 
 
 # Channels where a line is only spoken if there is something in it to say.
@@ -1019,6 +1019,16 @@ NPC_STABILITY_RANGE = (0.25, 0.45)
 # know (people in the street, contacts) is not.  The "Enemy" column of
 # npc_voice_genders.csv (Yes / No) wins.
 ENEMY_DELIVERY_TAG = "[angry, aggressive, intense] "
+
+# Death calls: what a defeated enemy cries out (cnv/lib/combat_lines.py), read
+# with this delivery in place of the usual one, then faded out to nothing
+# (cnv/voices/voice_builder.py).
+DEATH_CALLS = ("Aaarrrgghhhhh...", "Uuugghhhhhh...", "Dooohhhhhh...", "Grrrrrrrrr...")
+DEATH_DELIVERY_TAG = "[dying, anguished final cry, trailing off] "
+
+
+def is_death_call(text):
+    return (text or "").strip() in DEATH_CALLS
 FRIENDLY_GROUP_PATTERN = re.compile(
     r"civilian|citizen|hapless|business|^actor|^actress|^ally$|adventurer|asylum staff|^bank$"
     r"|scientist|^store$|tailor|trainer|hero|freedom|longbow|paragon ?police|^ppd$|^vanguard"

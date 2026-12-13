@@ -363,7 +363,13 @@ class ttsElevenLabs(voicebox.tts.TTS):
         # it can't send what the newer models (eleven_v4) accept, and it
         # throws away the reply's "character-cost", which says what the line
         # cost in credits.
-        sent = self.accent_tag + text
+        tag = self.accent_tag
+        if settings.is_death_call(text):
+            # the accent stays; the dying delivery replaces the usual one
+            for usual in (settings.ENEMY_DELIVERY_TAG, settings.NPC_DELIVERY_TAG):
+                tag = tag.replace(usual, "")
+            tag += settings.DEATH_DELIVERY_TAG
+        sent = tag + text
         voice_settings = {
             "stability": self.stability,
             "similarity_boost": self.similarity_boost,

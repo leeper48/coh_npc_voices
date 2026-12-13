@@ -1,10 +1,14 @@
 """
-Smart Sentinel button: summons Voltaic Sentinel only when none is out.
+Smart Sentinel button: summons Voltaic Sentinel, and puts it back if a press
+switched it off.
 
 Voltaic Sentinel is placed with "powexeclocation me Voltaic Sentinel", and a
-second press switches the one that's out off.  This button can be pressed as
-often as you like: Sidekick reads the chat log, knows whether a Sentinel is
-out, and only passes the press on to the game when there isn't one.
+second press switches the one that's out off.  Sidekick reads the chat log to
+follow the Sentinel, but the game doesn't always say when it goes, so the
+button only holds back when a Sentinel was summoned a moment ago
+(TRUST_SECONDS).  Otherwise it tries.  If the press switched a Sentinel off
+after all, the game says so, and when the power has recharged a few seconds
+later Sidekick summons it again.
 
 - In the game: /bind ctrl+F12 "powexeclocation me Voltaic Sentinel"
   (GAME_KEY; Sidekick presses it for you, so it's never pressed by hand).
@@ -12,7 +16,7 @@ out, and only passes the press on to the game when there isn't one.
   keyboard.
 - Only while City of Heroes is the window in front.
 
-What the chat log says:
+What the chat log says (and the window title, below):
   "You focus your electrical powers to form a Voltaic Sentinel!"  -> out
   "Shutting off Voltaic Sentinel."                                -> gone
   "Welcome to City of Heroes, ..." (logging in)                   -> gone
@@ -59,6 +63,11 @@ KEYEVENTF_SCANCODE = 0x0008
 # (casting takes a moment); if it never does (recharging, no endurance), the
 # next press tries again
 PENDING_SECONDS = 3.0
+# a Sentinel summoned this recently is taken to be out; after that a press
+# tries, in case it went without a word
+TRUST_SECONDS = 20.0
+# a shut-off this soon after a press was the press's doing
+PRESS_ECHO_SECONDS = 4.0
 TICK = 0.05
 TITLE_CHECK_SECONDS = 0.5
 XINPUT_Y = 0x8000
@@ -69,11 +78,16 @@ OUT = re.compile(r"You focus your electrical powers to form a Voltaic Sentinel!"
 # while the Sentinel is out.
 GONE = re.compile(r"Shutting off Voltaic Sentinel\.|Voltaic Sentinel is recharged\.|"
                   r"Welcome to City of Heroes, |Passcode accepted for ")
+SHUT_OFF = re.compile(r"Shutting off Voltaic Sentinel\.")
+RECHARGED = re.compile(r"Voltaic Sentinel is recharged\.")
 
 user32 = ctypes.windll.user32
 
 out = threading.Event()
 _pending_until = [0.0]
+_out_since = [0.0]      # when the log last said it's out
+_pressed_at = [-1e9]    # when this button last sent the summon
+_resummon = [False]     # a press switched it off: summon again once recharged
 
 
 class _KeyInput(ctypes.Structure):
@@ -102,17 +116,28 @@ def _press_game_key():
     user32.SendInput(4, keys, ctypes.sizeof(_Input))
 
 
-def observe(line):
+def observe(line, now=None):
     """Follow the Sentinel in a chat log line."""
+    now = time.monotonic() if now is None else now
     if OUT.search(line):
         if not out.is_set():
             log.info("%s is out", POWER)
         out.set()
+        _out_since[0] = now
         _pending_until[0] = 0.0
+        _resummon[0] = False
     elif GONE.search(line):
         if out.is_set():
             log.info("%s is gone", POWER)
         out.clear()
+        if SHUT_OFF.search(line) and now - _pressed_at[0] < PRESS_ECHO_SECONDS:
+            log.info("The press switched a %s off: summoning it again once it recharges", POWER)
+            _resummon[0] = True
+        elif RECHARGED.search(line) and _resummon[0]:
+            _resummon[0] = False
+            log.info("%s recharged: %s", POWER, _send(now))
+        elif not RECHARGED.search(line):
+            _resummon[0] = False
 
 
 _title = [None]
@@ -128,6 +153,7 @@ def map_changed(title):
             log.info("%s is gone (new map)", POWER)
         out.clear()
         _pending_until[0] = 0.0
+        _resummon[0] = False
     _title[0] = title
 
 
@@ -140,19 +166,33 @@ def _game_title():
     return buffer.value
 
 
-def pressed(now=None):
-    """The button was pressed: summon if none is out.  Returns what was done."""
-    now = time.monotonic() if now is None else now
-    if out.is_set():
-        return "already out"
-    if now < _pending_until[0]:
-        return "on its way"
+def _game_in_front():
     game = cursor_lock._game_window()
-    if not game or user32.GetForegroundWindow() != game:
+    return bool(game) and user32.GetForegroundWindow() == game
+
+
+def _send(now):
+    if not _game_in_front():
         return "game not in front"
     _pending_until[0] = now + PENDING_SECONDS
+    _pressed_at[0] = now
     _press_game_key()
     return "summoned"
+
+
+def pressed(now=None):
+    """The button was pressed: summon unless one was just summoned.  Returns what was done."""
+    now = time.monotonic() if now is None else now
+    if now < _pending_until[0]:
+        return "on its way"
+    if _resummon[0]:
+        return "summoning again once it recharges"
+    if out.is_set() and now - _out_since[0] < TRUST_SECONDS:
+        return "already out"
+    done = _send(now)
+    if done == "summoned" and out.is_set():
+        done = "summoned (not sure it was gone)"
+    return done
 
 
 class _LogTail:

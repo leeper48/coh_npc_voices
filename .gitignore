@@ -184,6 +184,7 @@ patterns.json
 # this machine's own data: voices picked for the people and NPCs met here,
 # the recorded lines, sample clips and the ElevenLabs count
 voices.db
+voices.db.busy
 voices.*.db
 clip_lib/
 effect_samples/

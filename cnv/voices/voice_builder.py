@@ -46,6 +46,30 @@ class Speed(voicebox.effects.Effect):
         return audio.copy(signal=faster[0])
 
 
+class FadeOut(voicebox.effects.Effect):
+    """
+    Full strength at the start, dying away to nothing by the end: a death
+    call.  The first HOLD of it stays full, then the level falls on a curve.
+    """
+    HOLD = 0.15
+
+    def apply(self, audio):
+        import numpy as np
+        signal = np.asarray(audio.signal, dtype=np.float32)
+        count = len(signal)
+        if count < 2:
+            return audio
+        where = np.linspace(0.0, 1.0, count, dtype=np.float32)
+        falling = np.clip((where - self.HOLD) / (1.0 - self.HOLD), 0.0, 1.0)
+        gain = (1.0 - falling) ** 2
+        return audio.copy(signal=signal * gain)
+
+
+def line_effects(message):
+    """Effects for this line in particular, after the character's own."""
+    return [FadeOut()] if settings.is_death_call(message) else []
+
+
 def speed_effects(character):
     """Player voices are a little faster (settings.PLAYER_SPEED); first in line."""
     if character.category == PLAYER_CATEGORY and settings.PLAYER_SPEED != 1:
@@ -75,6 +99,7 @@ def prepare(character, message, session):
         effect_instance.effect_id.set(effect.id)
         effect_instance.load()
         effect_list.append(effect_instance.get_effect())
+    effect_list += line_effects(message)
 
     cachefile = settings.get_cachefile(character.name, message, character.cat_str(), 'primary')
     os.makedirs(os.path.dirname(cachefile), exist_ok=True)
@@ -124,6 +149,7 @@ def create(character, message, session):
         effect_instance.load()  # load the DB config for this effect
 
         effect_list.append(effect_instance.get_effect())
+    effect_list += line_effects(message)
 
     rank = 'primary'
     if ENGINE_OVERRIDE.get(character.engine, False):

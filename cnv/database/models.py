@@ -40,7 +40,8 @@ log = logging.getLogger(__name__)
 engine = create_engine(
     "sqlite:///voices.db",
     echo=False,
-    connect_args={'timeout': 2},
+    # wait for another program's write to finish rather than fail
+    connect_args={'timeout': 15},
     isolation_level="AUTOCOMMIT",
 )
 
