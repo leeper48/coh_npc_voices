@@ -38,6 +38,7 @@ TOGGLES = [
     ("Lock Cursor With RB", "on"),
     ("RB Brings Game to Front", "on"),
     ("RB Moves Cursor to Top", "on"),
+    ("Smart Sentinel Button", "on"),
     ("Speak Zone Events", "on"),
     ("Speak Broadcast", "on"),
 ]

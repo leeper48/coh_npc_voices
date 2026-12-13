@@ -958,15 +958,15 @@ class LogStream:
 
             dialog = settings.expand_chat_patterns(dialog)
             pattern = re.compile(r'\b(' + '|'.join(self.replacements.keys()) + r')\b', re.IGNORECASE)
-            match = pattern.search(dialog)
-            while match:
-                log.info(f'Gamerspeak detected: {match.group(0)}')
-                dialog = pattern.sub(
-                    self.replacements[match.group(0).lower()],
-                    dialog,
-                    count=1
-                )
-                match = pattern.search(dialog)
+
+            def expand(match):
+                word = match.group(0)
+                if word.lower() in settings.CHAT_EXPANSIONS_CAPITALS_ONLY and word != word.upper():
+                    return word
+                log.info(f'Gamerspeak detected: {word}')
+                return self.replacements[word.lower()]
+
+            dialog = pattern.sub(expand, dialog)
 
         return dialog
 
@@ -1382,7 +1382,8 @@ Ten missions, ends in fight against AV Vandal'''
                             settings.taggify('Speak Zone Events'), 'on'
                         ):
                             self.speaking_queue.put(
-                                (settings.ZONE_EVENT_SPEAKER, plainstring(line_string), "npc")
+                                (settings.ZONE_EVENT_SPEAKER, plainstring(line_string), "npc",
+                                 settings.ZONE_EVENT_VOLUME)
                             )
                             continue
 

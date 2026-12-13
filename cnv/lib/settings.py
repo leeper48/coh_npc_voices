@@ -163,7 +163,9 @@ MUTE_CHANNELS = ("Local", "Broadcast")
 NPC_MUTE_CHANNELS = ("NPC", "Caption")
 
 # Channels spoken quieter than everything else; 1.0 is normal.
-CHANNEL_VOLUME = {"Broadcast": 0.6}
+# zone events (the police band and the lines with no channel) are this loud
+ZONE_EVENT_VOLUME = 0.7
+CHANNEL_VOLUME = {"Broadcast": 0.6, "PPD": ZONE_EVENT_VOLUME}
 
 
 # Channels where a line is only spoken if there is something in it to say.
@@ -233,7 +235,74 @@ CHAT_EXPANSIONS = {
     "tyvm": "thank you very much",
     "pls": "please",
     "mish": "mission",
+    "mishes": "missions",
+    "lvls": "levels",
+    "lv": "level",
+    "lfms": "looking for more",
+    # everyday gamer shorthand
+    "ggs": "good games",
+    "ggwp": "good game, well played",
+    "wp": "well played",
+    "gz": "grats",
+    "gratz": "grats",
+    "gl": "good luck",
+    "hf": "have fun",
+    "nvm": "never mind",
+    "btw": "by the way",
+    "tbh": "to be honest",
+    "imho": "in my humble opinion",
+    "afaik": "as far as I know",
+    "rn": "right now",
+    "atm": "at the moment",
+    "ofc": "of course",
+    "yw": "you're welcome",
+    "wb": "welcome back",
+    "ttyl": "talk to you later",
+    "kk": "okay",
+    "rdy": "ready",
+    "u": "you",
+    "ur": "your",
+    "pls": "please",
+    "loc": "location",
+    "dc": "disconnected",
+    "inc": "incoming",
+    # City of Heroes
+    "km": "kill most",
+    "kmitf": "kill most Imperious Task Force",
+    "mltf": "Miss Liberty Task Force",
+    "baf": "Breakout trial",
+    "numi": "Numina",
+    "manti": "Manticore",
+    "cit": "Citadel",
+    "drk": "Doctor Kahn",
+    "ape": "Apex",
+    "rwz": "Rikti War Zone",
+    "pd": "Pocket D",
+    "pi": "Peregrine Island",
+    "ip": "Independence Port",
+    "kr": "Kings Row",
+    "kw": "Kallisti Wharf",
+    "sc": "Steel Canyon",
+    "ff": "fire farm",
+    "ah": "auction house",
+    "inf": "influence",
+    "sg": "supergroup",
+    "sgs": "supergroups",
+    "eb": "elite boss",
+    "ebs": "elite bosses",
+    "avs": "archvillains",
+    "lt": "lieutenant",
+    "lts": "lieutenants",
+    "vigi": "vigilante",
+    "corr": "corruptor",
+    "dom": "dominator",
+    "mm": "mastermind",
+    "dam": "damage",
 }
+# short ones that are also everyday words ("Ah, I see"): expanded only
+# when written in capitals
+CHAT_EXPANSIONS_CAPITALS_ONLY = {"ah", "sc", "pd", "dc"}
+
 # shorthand with a number in it; applied first, in this order
 CHAT_EXPANSION_PATTERNS = (
     (re.compile(r"&nbsp;", re.I), " "),
@@ -244,6 +313,9 @@ CHAT_EXPANSION_PATTERNS = (
     (re.compile(r"\b(\d+)\s*/\s*(\d+)\b"), r"\1 of \2"),
     # lvl50, lv 50 -> level 50
     (re.compile(r"\blvl?\s*(\d+)", re.I), r"level \1"),
+    # posi1 -> Positron 1, rwz1 -> Rikti War Zone 1
+    (re.compile(r"\bposi\s*(\d)\b", re.I), r"Positron \1"),
+    (re.compile(r"\brwz\s*(\d)\b", re.I), r"Rikti War Zone \1"),
 )
 
 
@@ -480,7 +552,23 @@ ALL_NPC_FN = os.path.join(
     "all_npcs.json"
 )
 
+# NPCs the game data doesn't list, with the group they belong to (seen in
+# the chat log fighting beside that group, with its weapons)
+NPC_GROUP_EXTRAS = {
+    "Tactician": "Nemesis",
+    "Dragoon Surgeon": "Nemesis",
+    "General Field Marshal": "Nemesis",
+}
+
+
 def get_npc_data(character_name):
+    found = _game_npc_data(character_name)
+    if found is None and character_name in NPC_GROUP_EXTRAS:
+        return {"group_name": NPC_GROUP_EXTRAS[character_name], "gender": None, "description": ""}
+    return found
+
+
+def _game_npc_data(character_name):
     global ALL_NPC
     log.debug(f"get_npc_data({character_name=})")
     if not ALL_NPC:

@@ -24,6 +24,7 @@ from tabs import (
     # automation,
     character,
     configuration,
+    macros,
     translation,
     patterns,
     voices,
@@ -64,6 +65,7 @@ class MainTabView(ctk.CTkTabview):
             ('Configuration', configuration.ConfigurationTab, (event_queue, speaking_queue)),
             ('Patterns', patterns.PatternsTab, (event_queue, speaking_queue)),
             ('Translation', translation.TranslationTab, (event_queue, speaking_queue)),
+            ('Macros', macros.MacrosTab, (event_queue, speaking_queue)),
             # ('Automation', automation.AutomationTab, (event_queue, speaking_queue)),
             # ('Upgrade', upgrade.UpgradeTab, (event_queue, speaking_queue)),
         ):
@@ -176,8 +178,9 @@ def main():
     from cnv.lib import hotkey
     hotkey.start()
     # RB locks the cursor to the main screen, Win+Insert / Ctrl+Insert free it
-    from cnv.lib import cursor_lock
+    from cnv.lib import cursor_lock, sentinel
     cursor_lock.start()
+    sentinel.start()
 
     while not EXIT:
         hotkey.check(root, mtv.tabdict['Character'].chatter.attach_if_not)
