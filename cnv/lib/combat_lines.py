@@ -11,8 +11,8 @@ A fight is seen in the combat log:
 
 An enemy with nothing recorded borrows a line recorded by another of its
 group (a Council Galaxy can use a line a Council Archon said), played in that
-one's voice.  Lines are kept rare (see the limits below), so they add to the
-scene rather than chatter over it.
+one's voice.  As often as possible for now (see the limits below): never over another
+line, and no enemy or line again within 20 seconds.
 """
 import logging
 import os
@@ -30,13 +30,13 @@ log = logging.getLogger(__name__)
 TOGGLE = "Speak Combat Lines"
 
 # no more than one combat line this often, from anyone
-EVERY_SECONDS = 12
+EVERY_SECONDS = 0
 # the same enemy waits longer than that before speaking again
-SAME_ENEMY_SECONDS = 60
+SAME_ENEMY_SECONDS = 20
 # and when allowed, an enemy speaks only some of the time
-CHANCE = 0.5
+CHANCE = 1.0
 # a line, whoever says it, isn't heard again for this long
-LINE_REST_SECONDS = 300
+LINE_REST_SECONDS = 20
 # what an enemy has recorded is looked up again after this long, to take in
 # lines recorded since
 LOOKUP_SECONDS = 300

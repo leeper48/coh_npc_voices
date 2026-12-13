@@ -702,26 +702,26 @@ class Chatter(ctk.CTkFrame):
             )
             label.bind("<Button-1>", lambda event, url=url: webbrowser.open(url, new=2))
             label.pack(side="left", padx=10)
-        # the build tracker shares our name; say which is which
-        ctk.CTkLabel(
-            frame, text="(a separate app, not this voice tool)", text_color="gray60",
-        ).pack(side="left", padx=(0, 4))
         self.lock_button(frame).pack(side="right", padx=4)
         return frame
 
     def lock_button(self, parent):
-        """Cursor lock on or off (Win+Insert or Ctrl+Insert unlock), showing which."""
+        """
+        A padlock: closed and blue while the cursor is locked to the main
+        screen, open when it's free.  A click switches (Win+Insert or
+        Ctrl+Insert free it, RB locks it).
+        """
         from cnv.lib import cursor_lock
-        button = ctk.CTkButton(parent, width=150, command=lambda: cursor_lock.set_locked(
+        button = self.icon_button(parent, "unlocked", lambda: cursor_lock.set_locked(
             not cursor_lock.locked.is_set()
         ))
+        shown = [None]
 
         def show():
-            if cursor_lock.locked.is_set():
-                button.configure(text="Unlock Cursor", fg_color="#007a7a", hover_color="#009999")
-            else:
-                button.configure(text="Lock Cursor", fg_color=["#3a7ebf", "#1f538d"],
-                                 hover_color=["#325882", "#14375e"])
+            locked = cursor_lock.locked.is_set()
+            if locked != shown[0]:
+                shown[0] = locked
+                button.configure(image=icons.get("locked" if locked else "unlocked"))
             button.after(250, show)
 
         show()

@@ -7,7 +7,8 @@ game can't carry it onto another monitor and click in another program.
 - RB on a controller turns it on (never off), so a press always means
   "locked".  Only while Win+Insert works, so there's always a quick way out.
 - The Lock Cursor button on the Character tab turns it on or off.
-- RB also brings City of Heroes to the front (its own switch).
+- RB also brings City of Heroes to the front and puts the cursor at the top
+  middle of the main screen, out of the way (each its own switch).
 - A short, bright double blip plays when it locks, a low falling tone when
   it frees (only when it changes).
 
@@ -37,6 +38,7 @@ MOD_CONTROL = 0x0002
 CTRL_HOTKEY_ID = 0x434D
 RB_TOGGLE = "Lock Cursor With RB"
 FRONT_TOGGLE = "RB Brings Game to Front"
+TOP_TOGGLE = "RB Moves Cursor to Top"
 GAME_EXE = "cityofheroes.exe"
 
 MOD_WIN = 0x0008
@@ -190,7 +192,13 @@ def _game_window():
 _bringing = threading.Lock()
 
 
-def game_to_front():
+def cursor_to_top():
+    """The cursor to the top middle of the main screen, out of the way."""
+    screen = _main_screen()
+    user32.SetCursorPos((screen.left + screen.right) // 2, screen.top)
+
+
+def game_to_front(then_top=False):
     """
     Bring City of Heroes to the front (restored if minimized or hidden by
     Win+D).  Done on the side, trying again for up to a second: Windows
@@ -198,10 +206,24 @@ def game_to_front():
     to come back.
     """
     if _bringing.acquire(blocking=False):
-        threading.Thread(target=_bring_game, name="game to front", daemon=True).start()
+        threading.Thread(target=_bring_game, args=(then_top,), name="game to front", daemon=True).start()
 
 
-def _bring_game():
+def _bring_game(then_top=False):
+    was_in_front = user32.GetForegroundWindow() == _game_window()
+    try:
+        _bring_game_now()
+    finally:
+        if then_top:
+            cursor_to_top()
+            if not was_in_front:
+                # the game puts the cursor back where it last had it as it
+                # takes the front: move it up again once it has
+                time.sleep(0.3)
+                cursor_to_top()
+
+
+def _bring_game_now():
     try:
         hwnd = _game_window()
         if not hwnd:
@@ -290,7 +312,7 @@ def _run():
     msg = wintypes.MSG()
     current = wintypes.RECT()
     was_locked = False
-    rb_on, rb_front, rb_checked = True, True, 0.0
+    rb_on, rb_front, rb_top, rb_checked = True, True, True, 0.0
 
     while True:
         while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_REMOVE):
@@ -302,9 +324,10 @@ def _run():
             rb_checked = now + 1
             rb_on = settings.get_toggle(settings.taggify(RB_TOGGLE), "on")
             rb_front = settings.get_toggle(settings.taggify(FRONT_TOGGLE), "on")
+            rb_top = settings.get_toggle(settings.taggify(TOP_TOGGLE), "on")
         # locking needs a key to unlock with; bringing the game up doesn't
         rb_lock = rb_on and key_works.is_set()
-        if get_state is not None and (rb_lock or rb_front):
+        if get_state is not None and (rb_lock or rb_front or rb_top):
             # an empty controller slot is slow to ask about: only now and then
             pads = range(4) if now >= next_scan else sorted(connected)
             if now >= next_scan:
@@ -318,10 +341,13 @@ def _run():
                 connected.add(pad)
                 down = bool(state.Gamepad.wButtons & XINPUT_RB)
                 if down and not held.get(pad):
-                    if rb_front:
-                        game_to_front()
                     if rb_lock:
                         set_locked(True)
+                    if rb_front:
+                        # the cursor goes up once the game is in front
+                        game_to_front(then_top=rb_top)
+                    elif rb_top:
+                        cursor_to_top()
                 held[pad] = down
 
         screen = _main_screen()

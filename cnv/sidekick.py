@@ -75,9 +75,19 @@ class MainTabView(ctk.CTkTabview):
             self.tabdict[tablabel].grid(column=0, row=0, sticky='nsew')
 
 
+# Windows groups taskbar buttons by this name: the same as on the Sidekick VO
+# shortcut, so the running window joins the pinned button rather than
+# showing as Python.
+APP_ID = "SidekickVO.CityOfHeroesVoices"
+
+
 def main():
     log.debug('main() START')
     colorama.init()
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+    except Exception as err:
+        log.debug('No taskbar identity: %s', err)
     root = ctk.CTk()
 
     event_queue = multiprocessing.SimpleQueue()

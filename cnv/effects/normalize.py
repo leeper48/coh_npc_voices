@@ -23,9 +23,9 @@ class Normalize(EffectParameterEditor):
             self,
             pname="max_amplitude",
             label='Max-Amplitude', 
-            desc="Maximum amplitude",
-            default=0.0,
-            from_=-1,
+            desc="How loud the loudest point is made (1.0 is full volume)",
+            default=1.0,
+            from_=0.1,
             to=1,
             digits=1,
             resolution=0.1
@@ -40,8 +40,14 @@ class Normalize(EffectParameterEditor):
         ).pack(side='top', fill='x', expand=True)
 
     def get_effect(self):
+        max_amplitude = self.tkvars['max_amplitude'].get()
+        if max_amplitude <= 0:
+            # 0 makes the whole line silent (the old default), and below 0
+            # turns it upside down: full volume instead
+            log.warning('Normalize Max-Amplitude was %s, using 1.0 so the line is heard', max_amplitude)
+            max_amplitude = 1.0
         effect = voicebox.effects.Normalize(
-            max_amplitude=self.tkvars['max_amplitude'].get(),
+            max_amplitude=max_amplitude,
             remove_dc_offset=self.tkvars['remove_dc_offset'].get(),
         )
         return effect

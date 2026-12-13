@@ -1,6 +1,7 @@
 """
 The small pictures on the row buttons, drawn here so no image files are
-needed: a speaker, a dimmed and crossed-out speaker, and a play triangle.
+needed: a speaker, a dimmed and crossed-out speaker, a play triangle, dice
+and a padlock.
 """
 import customtkinter as ctk
 from PIL import Image, ImageDraw
@@ -49,8 +50,31 @@ def _dice():
     return image
 
 
+BLUE = "#3b8ed0"   # the app's own button blue
+GRAY = "#8a8a8a"
+
+
+def _padlock(locked):
+    """Closed and blue when the cursor is locked; open and gray when free."""
+    image, draw = _canvas()
+    color = BLUE if locked else GRAY
+    draw.rounded_rectangle((14, 36, 66, 72), radius=7, fill=color)
+    if locked:
+        draw.arc((22, 8, 58, 52), 180, 360, fill=color, width=8)
+        draw.line((22, 30, 22, 38), fill=color, width=8)
+        draw.line((58, 30, 58, 38), fill=color, width=8)
+    else:
+        # the shackle lifted and swung open to the right
+        draw.arc((38, 2, 74, 46), 180, 360, fill=color, width=8)
+        draw.line((70, 24, 70, 30), fill=color, width=8)
+        draw.line((42, 24, 42, 38), fill=color, width=8)
+    draw.ellipse((35, 46, 45, 56), fill="#2b2b2b")
+    draw.rectangle((38, 52, 42, 63), fill="#2b2b2b")
+    return image
+
+
 def get(name):
-    """name: 'speaker', 'muted', 'play', 'play_none' or 'dice'."""
+    """name: 'speaker', 'muted', 'play', 'play_none', 'dice', 'locked' or 'unlocked'."""
     if name not in _cache:
         image = {
             "speaker": lambda: _speaker(False),
@@ -58,6 +82,8 @@ def get(name):
             "play": lambda: _play(True),
             "play_none": lambda: _play(False),
             "dice": _dice,
+            "locked": lambda: _padlock(True),
+            "unlocked": lambda: _padlock(False),
         }[name]()
         _cache[name] = ctk.CTkImage(light_image=image, dark_image=image, size=(SIZE, SIZE))
     return _cache[name]

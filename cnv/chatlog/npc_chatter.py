@@ -156,6 +156,33 @@ def is_recorded_only(raw_message):
         return False
 
 
+# A ding before each combat line, so they can be told from chat.
+COMBAT_DING = True
+
+
+def combat_ding():
+    import math, struct, wave, winsound
+    path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "cache", "combat_ding.wav"))
+    if not os.path.exists(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        rate, count = 44100, int(44100 * 0.25)
+        frames = [
+            int(8000 * math.exp(-i / (rate * 0.06)) * min(1.0, i / 60)
+                * math.sin(2 * math.pi * 1568 * i / rate))
+            for i in range(count)
+        ]
+        with wave.open(path, "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(rate)
+            out.writeframes(struct.pack("<%dh" % count, *frames))
+    try:
+        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        time.sleep(0.2)
+    except Exception as err:
+        log.debug('No ding: %s', err)
+
+
 # How often the game's log is checked for new lines, and the speech queue
 # for new lines to say, in seconds.  Both are cheap checks.
 LOG_CHECK_SECONDS = 0.05
@@ -328,7 +355,7 @@ class TightTTS(threading.Thread):
                     waiting or ahead or any(c.get_busy() for c in self.channels[1:3])
                 ):
                     # a combat line is a filler: never in the way of a real one
-                    log.debug('[TightTTS] Something else is being said, dropping combat line %s', incoming)
+                    log.info('[TightTTS] Something else is being said, dropping combat line %s', incoming)
                     continue
                 if is_repeat(recent, incoming):
                     log.info('[TightTTS] Said a moment ago, skipping: %s', incoming)
@@ -409,9 +436,10 @@ class TightTTS(threading.Thread):
             job = {
                 'name': name, 'message': message, 'category': category_str,
                 'volume': volume, 'recording': None, 'arrived': time.monotonic(),
+                'combat': True,
             }
             if self.find_clip(job) is None:
-                log.debug('[TightTTS] Combat line not recorded, not saying it: %s', raw_message)
+                log.info('[TightTTS] Combat line not recorded, not saying it: %s', raw_message)
                 return None
             log.info('[TightTTS] Combat line: %s: %s', name, message)
             return job
@@ -472,6 +500,9 @@ class TightTTS(threading.Thread):
             wav_fn = self.find_clip(job)
 
         if wav_fn:
+            if job.get('combat') and COMBAT_DING:
+                # for now: a ding says the next line is a combat line, not chat
+                combat_ding()
             self.play(channel=channel, wav_fn=wav_fn)
             log.info(
                 '[TightTTS] %s: %.1f s from the log to the speaker (%s)',
@@ -1342,6 +1373,7 @@ Ten missions, ends in fight against AV Vandal'''
                                 line_string, self.hero.name if self.hero else None
                             )
                             if found:
+                                log.info('Combat line picked: %s: %s', found[0], found[1])
                                 self.speaking_queue.put(
                                     (found[0], found[1], "npc", 1.0, RECORDED_ONLY)
                                 )
