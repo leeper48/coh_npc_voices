@@ -669,6 +669,10 @@ class Chatter(ctk.CTkFrame):
         self.auto_attach_off = False
         self.after(2000, self.auto_attach)
 
+        # share this PC's voices with the others once the game is closed
+        self.game_was_running = False
+        self.after(self.WATCH_GAME_EVERY_MS, self.watch_game)
+
     @staticmethod
     def short_scrollbar(frame):
         """
@@ -829,6 +833,21 @@ class Chatter(ctk.CTkFrame):
     # how often to look for the game, and for how long after launch
     AUTO_ATTACH_EVERY_MS = 10000
     AUTO_ATTACH_FOR_SECONDS = 300
+
+    # how often to look whether the game is still running
+    WATCH_GAME_EVERY_MS = 20000
+
+    def watch_game(self):
+        """When the game goes from running to closed, send to the shared folder."""
+        try:
+            running = game_is_running()
+            if self.game_was_running and not running:
+                log.info('City of Heroes has closed')
+                from cnv.lib import sync
+                sync.send_in_background('the game closed')
+            self.game_was_running = running
+        finally:
+            self.after(self.WATCH_GAME_EVERY_MS, self.watch_game)
 
     def auto_attach(self):
         if self.attached or self.auto_attach_off:

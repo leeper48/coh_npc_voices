@@ -11,6 +11,13 @@ import random
 import sys
 from datetime import datetime, timedelta
 
+if __name__ == '__main__':
+    # Data another PC has shared is brought in here, before anything below
+    # opens voices.db or reads the settings.  (Not in the worker processes,
+    # which load this file under another name.)
+    from cnv.lib import sync
+    sync.receive()
+
 import colorama
 import customtkinter as ctk
 from tabs import (
@@ -98,6 +105,15 @@ def main():
         # it before exiting, which left the window frozen.  End it first.
         for child in multiprocessing.active_children():
             child.terminate()
+        # share what changed here with the other PCs; the window goes first
+        # so it doesn't sit there looking stuck while files are copied
+        try:
+            root.withdraw()
+            root.update()
+            from cnv.lib import sync
+            sync.send('Sidekick closed')
+        except Exception as err:
+            log.warning('Sync: could not send on closing: %s', err)
         event_queue.close()
         speaking_queue.close()
         log_queue.close()
@@ -203,5 +219,9 @@ if __name__ == '__main__':
 
     print('Initializing logger...')
     cnv.logger.init(DEBUG=args.debug)
+
+    # what the sync at the top of this file did, now that it can be logged
+    for level, message in sync.report:
+        log.log(level, message)
 
     main()

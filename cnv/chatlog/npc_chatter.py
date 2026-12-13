@@ -1053,7 +1053,14 @@ class LogStream:
             # log.info('Applying channel guide %s', guide)
             # channel messages are _from_ someone, the parsers extract that.
             parser = getattr(self, guide['parser'])
-            speaker, dialog = parser(lstring)
+            try:
+                speaker, dialog = parser(lstring)
+            except ValueError:
+                # A channel line that nobody said, with no "name:" in it:
+                #   [SuperGroup] <supergroup name> Message of the Day --
+                # It used to end the log reader, and with it all speech.
+                log.info('No speaker in this %s line, not speaking it', channel)
+                return
             if dialog:
                 dialog = self.gamerspeak_expansion(dialog)
             if (

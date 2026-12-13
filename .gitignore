@@ -189,3 +189,7 @@ clip_lib/
 effect_samples/
 elevenlabs_usage.json
 gamerspeak.json
+
+# what this PC last sent to or received from the shared folder
+sync_state.json
+voices.db.incoming
