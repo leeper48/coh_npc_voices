@@ -369,6 +369,12 @@ class TTSEngine(ctk.CTkFrame):
             return
         
         log.debug(f'reconfig({args=}, {kwargs=})')
+        if self.name is None:
+            # an engine made only to fill the option caches (see
+            # Character.create_character): there is no character to save to.
+            self.repopulate_options()
+            return
+
         with models.db() as session:
             character = models.Character.get(
                 name=self.name, 

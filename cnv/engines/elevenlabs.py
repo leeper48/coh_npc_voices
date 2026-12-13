@@ -16,6 +16,8 @@ from voicebox.types import StrOrSSML
 
 import cnv.database.models as models
 import cnv.lib.audio as audio
+import cnv.lib.settings as settings
+import cnv.lib.usage as usage
 
 from .base import MarkdownLabel, TTSEngine, registry
 
@@ -90,6 +92,28 @@ def get_elevenlabs_client():
         log.warning("Elevenlabs Requires valid eleven_labs.key file")
 
 
+# Used when a voice has no model saved yet, and always offered in the list.
+DEFAULT_MODEL = 'eleven_v4'
+
+# Offered when ElevenLabs can't be asked for its model list (no key yet, or
+# the request failed).
+FALLBACK_MODELS = [
+    DEFAULT_MODEL,
+    'eleven_v3',
+    'eleven_turbo_v2_5',
+    'eleven_flash_v2_5',
+]
+
+# The model list from ElevenLabs, fetched once per run.
+_fetched_models = None
+
+# When Sidekick gives a brand-new character a voice it doesn't ask the engine
+# what the choices are; it reads this cache and picks one at random.  It must
+# always exist (creation fails without it), and holding only the default means
+# new characters start on the default model.
+models.diskcache('elevenlabs_model', [{'model': DEFAULT_MODEL}])
+
+
 class InvalidVoiceException(Exception):
     """
     Raised when the voice requested is not available.
@@ -111,6 +135,7 @@ class ElevenLabs(TTSEngine):
     # we describe the data, how that translated into widgets is in TTSEngine
     config = (
         ('Voice Name', 'voice_name', "StringVar", "<unconfigured>", {}, "get_voice_names"),
+        ('Model', 'model', "StringVar", DEFAULT_MODEL, {}, "get_models"),
         ('Stability', 'stability', "DoubleVar", 0.5, {'min': 0, 'max': 1, 'resolution': 0.025}, None),
         ('Similarity Boost', 'similarity_boost', "DoubleVar", 0, {'min': 0, 'max': 1, 'resolution': 0.025}, None),
         ('Style', 'style', "DoubleVar", 0.0, {'min': 0, 'max': 1, 'resolution': 0.025}, None),
@@ -168,6 +193,29 @@ class ElevenLabs(TTSEngine):
         else:
             return []
 
+    def get_models(self):
+        """
+        The text-to-speech models this account can use, as model ids.  Asked
+        of ElevenLabs once per run; a fixed list when that isn't possible.
+        """
+        global _fetched_models
+
+        if _fetched_models is None:
+            try:
+                client = get_elevenlabs_client()
+                if client is not None:
+                    _fetched_models = [
+                        m.model_id for m in client.models.get_all()
+                        if m.can_do_text_to_speech
+                    ]
+            except Exception as err:
+                log.warning('Could not get the ElevenLabs model list: %s', err)
+
+        out = list(_fetched_models or FALLBACK_MODELS)
+        if DEFAULT_MODEL not in out:
+            out.insert(0, DEFAULT_MODEL)
+        return out
+
     def get_voices(self):
         all_voices = models.diskcache(f'{self.key}_voice_name')
 
@@ -181,7 +229,8 @@ class ElevenLabs(TTSEngine):
                 all_voices.append({
                     'id': voice.voice_id,
                     'voice_name': voice.name,
-                    'gender': voice.labels['gender'].title()
+                    # some voices have no gender label; don't lose the whole list over it
+                    'gender': ((voice.labels or {}).get('gender') or '').title()
                 })
        
             # log.info(all_voices)
@@ -226,8 +275,16 @@ class ElevenLabs(TTSEngine):
         # differences introduced by this setting are generally rather subtle.
         use_speaker_boost = self.override.get('use_speaker_boost', self.config_vars["use_speaker_boost"].get())
 
-        # model = elevenlabs.Model()
-        model = None
+        model = self.override.get('model', self.config_vars["model"].get())
+        if not model or model == "<unconfigured>":
+            model = DEFAULT_MODEL
+
+        # NPCs from some groups speak with an accent, asked for with a tag in
+        # front of the line.  Only the newer models act on a tag; the older
+        # ones would read it out loud.
+        accent_tag = ""
+        if self.category in (1, "npc") and model.startswith(("eleven_v3", "eleven_v4")):
+            accent_tag = settings.get_accent_tag(self.name)
         
         # log.info(f'Creating ttsElevenLab(<api_key>, voice={voice_name}, model={model})')
         return ttsElevenLabs(
@@ -237,7 +294,8 @@ class ElevenLabs(TTSEngine):
             style=style,
             use_speaker_boost=use_speaker_boost,
             voice=voice_name,
-            model=model
+            model=model,
+            accent_tag=accent_tag
         )
 
 
@@ -248,11 +306,13 @@ class ttsElevenLabs(voicebox.tts.TTS):
     """
     api_key: str = None
     voice: Union[str, elevenlabs.Voice] = field(default_factory=lambda: elevenlabs.DEFAULT_VOICE)
-    model: Union[str, elevenlabs.Model] = 'eleven_monolingual_v1'
+    model: Union[str, elevenlabs.Model] = DEFAULT_MODEL
     stability: float = 0.71
     similarity_boost: float = 0.5
     style: float = 0.0
     use_speaker_boost : bool = True
+    # a direction such as "[thick, heavy German accent] ", put in front of the text
+    accent_tag: str = ""
 
     def voice_name_to_id(self, voice_name):
         voice_name = voice_name.strip()
@@ -274,19 +334,18 @@ class ttsElevenLabs(voicebox.tts.TTS):
         
         voice_id = self.voice_name_to_id(self.voice)
 
-        # I'm not actually clear on what exactly 'model' does.
-        # voice_model = None
-
-        audio_data = client.generate(
-            text=text, 
-            voice=elevenlabs.Voice(
-                voice_id=voice_id,
-                settings=elevenlabs.VoiceSettings(
-                    stability=self.stability,
-                    similarity_boost=self.similarity_boost,
-                    style=self.style,
-                    use_speaker_boost=self.use_speaker_boost
-                )
+        # Not client.generate(): this version of the library always adds
+        # optimize_streaming_latency=0 there, and the newer models (eleven_v4)
+        # refuse any request that carries it.
+        audio_data = client.text_to_speech.convert(
+            voice_id=voice_id,
+            model_id=self.model,
+            text=self.accent_tag + text,
+            voice_settings=elevenlabs.VoiceSettings(
+                stability=self.stability,
+                similarity_boost=self.similarity_boost,
+                style=self.style,
+                use_speaker_boost=self.use_speaker_boost
             )
         )
 
@@ -295,6 +354,8 @@ class ttsElevenLabs(voicebox.tts.TTS):
             # start with an mp3 file
             mp3filename = tmp.name + ".mp3"
             elevenlabs.save(audio_data, mp3filename)
+            # the request went through: this is what it cost
+            usage.record(len(self.accent_tag + text))
 
             return audio.mp3file_to_Audio(mp3filename)
 

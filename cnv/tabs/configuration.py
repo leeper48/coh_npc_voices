@@ -33,6 +33,8 @@ TOGGLES = [
     ("Speak League", "on"),
     ("Speak Tell", "on"),
     ("Speak NPC", "on"),
+    ("Speak Zone Events", "on"),
+    ("Speak Broadcast", "on"),
 ]
 
 

@@ -143,6 +143,7 @@ class Character(Base):
         # first we need to find out if we have a preset for this category of foe.
         gender = None
         group_name = None
+        data_group_name = None
         preset = {}
         alias_name = ""
 
@@ -153,13 +154,53 @@ class Character(Base):
                 gender = settings.get_npc_gender(name)
                 group_name = npc_spec.get('group_name')
             else:
-                gender = None
+                # not in all_npcs.json, but the name alone may still say
+                gender = settings.get_npc_gender(name)
                 group_name = None
-            
+
+            # the group as the game data names it, before any alias
+            data_group_name = group_name
+
             if group_name:
                 alias_name = settings.get_alias(group_name)
             
             preset = settings.get_preset(group_name)
+            if not preset and alias_name:
+                # presets are filed under the alias ("CircleOfThorns" in the
+                # game data is "Circle of Thorns" in presets.json)
+                preset = settings.get_preset(alias_name)
+
+            # lively rather than flat
+            if 'stability' not in preset:
+                preset = dict(preset, stability=round(random.uniform(*settings.NPC_STABILITY_RANGE), 2))
+
+            # accented NPCs start with a low Stability so the accent carries
+            if settings.get_accent(name, group_name):
+                preset = dict(preset, stability=settings.ACCENT_STABILITY)
+
+            # demons sound like demons, whatever their group's own preset says
+            # (the Circle of Thorns preset is meant for its human mages)
+            if settings.is_demon(name, group_name):
+                preset = dict(preset, Effects=settings.get_preset('Demon').get('Effects', []))
+                log.info(f'|- "{name}" is a demon: adding the Demon voice effects')
+
+            # ghosts and zombies
+            kind = settings.get_kind(name, group_name)
+            if kind:
+                preset = dict(preset, Effects=settings.get_preset(kind).get('Effects', []))
+                log.info(f'|- "{name}" is a {kind}: adding the {kind} voice effects')
+
+            # the Rikti get their own alien sound; their machines are robots
+            if settings.is_rikti(name, group_name):
+                preset = dict(preset, Effects=settings.get_preset('Rikti').get('Effects', []))
+            elif settings.RIKTI_GROUP_PATTERN.search(group_name or '') or settings.RIKTI_GROUP_PATTERN.search(data_group_name or ''):
+                preset = {k: v for k, v in preset.items() if k != 'Effects'}
+
+            # machines sound like machines, unless their group already has
+            # effects of its own (Clockwork does)
+            if 'Effects' not in preset and settings.is_robot(name, group_name):
+                preset = dict(preset, Effects=settings.get_preset('Robot').get('Effects', []))
+                log.info(f'|- "{name}" is a robot: adding the Robot voice effects')
 
         # we want to use the alias instead of the group name.
         if alias_name not in ["", "Random Any"]:
@@ -223,8 +264,17 @@ class Character(Base):
                     gender = 'Female'
                 elif name in ["Matthew", "Toothbreaker Jones"]:
                     gender = "Male"
+                elif str_category == "npc":
+                    # unknown or neuter NPC: male, with a few exceptions
+                    gender, why = settings.guess_npc_gender(name, data_group_name)
+                    log.info(f'|- Voicing "{name}" as {gender} ({why})')
                 else:
-                    gender = random.choice(['Male', 'Female'])
+                    # a player: the name may say; otherwise it's a coin toss
+                    gender, why = settings.guess_player_gender(name)
+                    if gender:
+                        log.info(f'|- Voicing "{name}" as {gender} ({why})')
+                    else:
+                        gender = random.choice(['Male', 'Female'])
 
         for rank, engine_key in [
             ["primary", ENGINE_COSMETIC_TO_ID[primary_engine_name]],

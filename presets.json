@@ -16,13 +16,15 @@
                 "bands": "40",
                 "bandwidth": "0.5",
                 "bandpass_filter_order": "3"
-            }, {
+            },
+            {
                 "name": "RingMod",
                 "carrier_freq": "86",
                 "wet": "0.5",
                 "dry": "0.5",
                 "carrier_wave": "sin"
-            }, {
+            },
+            {
                 "name": "Normalize",
                 "max_amplitude": "1.0",
                 "remove_dc_offset": true
@@ -55,6 +57,154 @@
             {
                 "name": "PitchShift",
                 "semitones": "-3.0"
+            }
+        ]
+    },
+    "Robot": {
+        "Effects": [
+            {
+                "name": "Vocoder",
+                "carrier_freq": "100",
+                "min_freq": "135",
+                "max_freq": "6100",
+                "bands": "40",
+                "bandwidth": "0.5",
+                "bandpass_filter_order": "3"
+            },
+            {
+                "name": "RingMod",
+                "carrier_freq": "86",
+                "wet": "0.5",
+                "dry": "0.5",
+                "carrier_wave": "sin"
+            },
+            {
+                "name": "Normalize",
+                "max_amplitude": "1.0",
+                "remove_dc_offset": true
+            }
+        ]
+    },
+    "Demon": {
+        "Effects": [
+            {
+                "name": "PitchShift",
+                "semitones": "-3.5"
+            },
+            {
+                "name": "Chorus",
+                "rate_hz": "1.5",
+                "depth": "0.25",
+                "centre_delay_ms": "7.0",
+                "feedback": "0.2",
+                "mix": "0.35"
+            },
+            {
+                "name": "Reverb",
+                "room_size": "0.5",
+                "damping": "0.5",
+                "wet_level": "0.25",
+                "dry_level": "0.75",
+                "width": "0.8"
+            },
+            {
+                "name": "Normalize",
+                "max_amplitude": "1.0",
+                "remove_dc_offset": true
+            }
+        ]
+    },
+    "Rikti": {
+        "Effects": [
+            {
+                "name": "PitchShift",
+                "semitones": "-2.0"
+            },
+            {
+                "name": "RingMod",
+                "carrier_freq": "70",
+                "dry": "0.6",
+                "wet": "0.4",
+                "carrier_wave": "sin"
+            },
+            {
+                "name": "Chorus",
+                "rate_hz": "2.0",
+                "depth": "0.3",
+                "centre_delay_ms": "6.0",
+                "feedback": "0.3",
+                "mix": "0.35"
+            },
+            {
+                "name": "Reverb",
+                "room_size": "0.35",
+                "damping": "0.5",
+                "wet_level": "0.2",
+                "dry_level": "0.8",
+                "width": "0.8"
+            },
+            {
+                "name": "Normalize",
+                "max_amplitude": "1.0",
+                "remove_dc_offset": true
+            }
+        ]
+    },
+    "Ghost": {
+        "Effects": [
+            {
+                "name": "PitchShift",
+                "semitones": "1.0"
+            },
+            {
+                "name": "Chorus",
+                "rate_hz": "0.8",
+                "depth": "0.4",
+                "centre_delay_ms": "9.0",
+                "feedback": "0.3",
+                "mix": "0.45"
+            },
+            {
+                "name": "Delay",
+                "delay_seconds": "0.18",
+                "feedback": "0.35",
+                "mix": "0.3"
+            },
+            {
+                "name": "Reverb",
+                "room_size": "0.85",
+                "damping": "0.3",
+                "wet_level": "0.45",
+                "dry_level": "0.55",
+                "width": "1.0"
+            },
+            {
+                "name": "Normalize",
+                "max_amplitude": "1.0",
+                "remove_dc_offset": true
+            }
+        ]
+    },
+    "Zombie": {
+        "Effects": [
+            {
+                "name": "PitchShift",
+                "semitones": "-2.5"
+            },
+            {
+                "name": "Distortion",
+                "drive_db": "14"
+            },
+            {
+                "name": "Lowpass Filter",
+                "frequency": "2600",
+                "order": "4",
+                "type_": "butter"
+            },
+            {
+                "name": "Normalize",
+                "max_amplitude": "1.0",
+                "remove_dc_offset": true
             }
         ]
     }

@@ -84,7 +84,7 @@ scipy>=1.12.0
 git+https://github.com/cexen/py-simple-audio.git
 setuptools==69.2.0
 six==1.16.0
-sniffio==1.3.12
+sniffio==1.3.1
 sounddevice==0.4.6
 SQLAlchemy-Utils==0.41.2
 SQLAlchemy==2.0.29
@@ -102,3 +102,7 @@ wcwidth==0.2.13
 websockets==12.0
 webcolors
 better_profanity==0.6.1
+
+# needed at run time but missing from the list above
+pygame==2.6.1
+alembic

@@ -58,6 +58,79 @@ if settings.get_toggle(settings.taggify("Filter Profanity"), "on"):
 else:
     log.info('Profanity filter is DISABLED')
 
+# True: NPCs and players share one audio channel, so each line waits for the
+# one before it to finish.  False: speakers are spread over several channels
+# and can talk over each other (system announcements always have their own).
+ONE_VOICE_AT_A_TIME = True
+
+# With ONE_VOICE_AT_A_TIME, how many NPC/player lines may wait their turn.
+# When more pile up the oldest are skipped, so speech doesn't fall far behind
+# what is on screen.  System announcements are never skipped.
+MAX_LINES_WAITING = 3
+
+
+# The same NPC/player line heard again within this many seconds is spoken only
+# once, whoever says it (a group of enemies all shouting the same thing, or one
+# NPC repeating itself).  0 turns this off.  System announcements always play.
+REPEAT_WINDOW_SECONDS = 20
+
+
+def is_repeat(recent, raw_message, now=None, window=None):
+    """
+    True when this line's words were already accepted within the window.
+    `recent` is a dict of words -> time last accepted; it is updated here.
+    """
+    if window is None:
+        window = REPEAT_WINDOW_SECONDS
+    if now is None:
+        now = time.time()
+
+    try:
+        _, message, category_str = raw_message[:3]
+    except (TypeError, ValueError):
+        return False
+
+    if window <= 0 or category_str not in ("npc", "player") or not message:
+        return False
+
+    # forget lines that are old enough to be said again
+    for words in [w for w, when in recent.items() if now - when >= window]:
+        del recent[words]
+
+    words = " ".join(str(message).lower().split())
+    if words in recent:
+        return True
+
+    recent[words] = now
+    return False
+
+
+def trim_waiting(waiting, limit=None):
+    """
+    Drop the oldest NPC/player lines from the list `waiting` (oldest first)
+    until at most `limit` remain.  Returns the lines that were dropped.
+    """
+    if limit is None:
+        limit = MAX_LINES_WAITING
+
+    def can_skip(raw_message):
+        try:
+            return raw_message[2] in ("npc", "player")
+        except (TypeError, IndexError):
+            return False
+
+    extra = sum(1 for m in waiting if can_skip(m)) - limit
+    skipped = []
+    index = 0
+    while extra > 0 and index < len(waiting):
+        if can_skip(waiting[index]):
+            skipped.append(waiting.pop(index))
+            extra -= 1
+        else:
+            index += 1
+    return skipped
+
+
 class TightTTS(threading.Thread):
     def __init__(self, speaking_queue, event_queue):
         threading.Thread.__init__(self)
@@ -84,6 +157,10 @@ class TightTTS(threading.Thread):
     def get_channel(self, name: str, category: str) -> pygame.mixer.Channel:
         if category == "system":
             channel_index = 0
+        elif ONE_VOICE_AT_A_TIME:
+            # everyone who isn't the system shares a channel, so nobody
+            # talks over anybody else.
+            channel_index = 1
         else:
             # okay.. with apologies for the level of fancy here. we
             # don't want characters to be able to talk over
@@ -133,7 +210,7 @@ class TightTTS(threading.Thread):
         return self.channels[channel_index]
 
 
-    def play(self, channel, wav_fn):
+    def play(self, channel, wav_fn, volume=None):
         # is there an audio already queued?
         if channel.get_queue():
             # we have to wait until a spot is available or we're going to drop audio.
@@ -147,11 +224,18 @@ class TightTTS(threading.Thread):
         # play this file on this channel, but if you're already
         # playing something let it finish.  No need to be rude.
         log.debug('[TightTTS.play()] invoking %s.queue(Sound(%s))', channel, wav_fn)
-        channel.queue(
-            pygame.mixer.Sound(file=wav_fn)
-        )
+        sound = pygame.mixer.Sound(file=wav_fn)
+        if volume is None:
+            volume = self.line_volume
+        if volume != 1.0:
+            # quieter than the rest (zone-wide chat, say)
+            sound.set_volume(max(0.0, min(1.0, volume)))
+        channel.queue(sound)
         log.debug('[TightTTS.play()] Play Complete')
 
+
+    # how loud the line being spoken is; 1.0 is normal
+    line_volume = 1.0
 
     def run(self):
         log.info('[TightTTS] !! TightTTS is RUNNING !!')
@@ -172,21 +256,41 @@ class TightTTS(threading.Thread):
 
         pythoncom.CoInitialize()
         raw_message = None
+        # lines we have taken off speaking_queue but not spoken yet, oldest first
+        waiting = []
+        # words of recently spoken lines -> when, for REPEAT_WINDOW_SECONDS
+        recent = {}
         
         while True:
             log.debug('[TightTTS] Top of True')
-            while self.speaking_queue.empty():
+            while self.speaking_queue.empty() and not waiting:
                 time.sleep(0.25)
 
             played = False
             log.debug('Retrieving queued message')
-            raw_message = self.speaking_queue.get()
+            while not self.speaking_queue.empty():
+                incoming = self.speaking_queue.get()
+                if is_repeat(recent, incoming):
+                    log.info('[TightTTS] Said a moment ago, skipping: %s', incoming)
+                else:
+                    waiting.append(incoming)
+
+            if not waiting:
+                continue
+
+            if ONE_VOICE_AT_A_TIME:
+                for skipped in trim_waiting(waiting):
+                    log.info('[TightTTS] Too many lines waiting, skipping: %s', skipped)
+
+            raw_message = waiting.pop(0)
 
             log.debug('[TightTTS] TTS Message received: %s', raw_message)
             # we got a message
             try:
-                name, message, category_str = raw_message
-            except ValueError:
+                name, message, category_str = raw_message[:3]
+                # an optional fourth item: how loud, where 1.0 is normal
+                self.line_volume = float(raw_message[3]) if len(raw_message) > 3 else 1.0
+            except (ValueError, TypeError):
                 log.warning("[TightTTS] Unexpected queue message: %s", raw_message)
                 continue
             raw_message = None
@@ -455,43 +559,65 @@ class LogStream:
 
     # what channels are we paying attention to, which self.parser function is
     # going to be called to properly extract the data from that log entry.
+    # Each follows its switch on the Configuration tab.  Channels not listed
+    # here (General, Looking For Group, Help...) are never spoken.
     channel_guide = {
         'SuperGroup': {
-            'enabled': settings.get_config_key('Speak SuperGroup', True),
+            'enabled': settings.get_toggle(settings.taggify('Speak SuperGroup'), 'on'),
             'name': "player",
             'parser': 'channel_chat_parser'
         },
         'League': {
-            'enabled': settings.get_config_key('Speak League', True),
+            'enabled': settings.get_toggle(settings.taggify('Speak League'), 'on'),
             'name': "player",
             'parser': 'channel_chat_parser'
         },
         'NPC': {
-            'enabled': settings.get_config_key('Speak NPC', True),
+            'enabled': settings.get_toggle(settings.taggify('Speak NPC'), 'on'),
             'name': "npc",
             'parser': 'channel_chat_parser'
         },
         'Team': {
-            'enabled': settings.get_config_key('Speak Team', True),
+            'enabled': settings.get_toggle(settings.taggify('Speak Team'), 'on'),
             'name': "player",
             'parser': 'channel_chat_parser'
         },
         'Tell': {
-            'enabled': settings.get_config_key('Speak Tell', True),
+            'enabled': settings.get_toggle(settings.taggify('Speak Tell'), 'on'),
             'name': "player",
             'parser': 'tell_chat_parser'
         },
         'Caption': {
-            'enabled': settings.get_config_key('Speak Captions', True),
+            'enabled': settings.get_toggle(settings.taggify('Speak Captions'), 'on'),
             'name': "npc",
             'parser': 'caption_parser'
         },
         'Local': {
-            'enabled': settings.get_config_key('Speak Local', True),
+            'enabled': settings.get_toggle(settings.taggify('Speak Local'), 'on'),
             'name': "player",
             'parser': 'channel_chat_parser'
+        },
+        # zone-wide chat from other players
+        'Broadcast': {
+            'enabled': settings.get_toggle(settings.taggify('Speak Broadcast'), 'on'),
+            'toggle': ('Speak Broadcast', 'on'),
+            'name': "player",
+            'parser': 'channel_chat_parser'
+        },
+        # the police band: "Warning: Superadine raid in progress in Skyway City."
+        'PPD': {
+            'enabled': settings.get_toggle(settings.taggify('Speak Zone Events'), 'on'),
+            'name': "npc",
+            'parser': 'zone_event_parser'
         }
     }
+
+    # Zone events that arrive with no channel in front of them:
+    #   Adamastor has appeared in Echo: Dark Astoria.
+    #   <player> has unleashed a Winter Lord in Brickstown!
+    ZONE_EVENT_PATTERN = re.compile(
+        r"^.{1,60} has (appeared|unleashed an? .{1,40}) in .{1,40}[.!]?$"
+    )
 
     def __init__(
         self,
@@ -689,6 +815,10 @@ class LogStream:
         dialog = self.profanity_filter(dialog)
         return speaker, dialog
 
+    def zone_event_parser(self, lstring):
+        """A zone event from the police band; there is no speaker in the line."""
+        return settings.ZONE_EVENT_SPEAKER, plainstring(" ".join(lstring[1:]))
+
     def tell_chat_parser(self, lstring):
         """
         Who is talking, what are they saying?
@@ -830,7 +960,14 @@ class LogStream:
             return       
         
         guide = self.channel_guide.get(channel, None)
-        if guide and guide['enabled']:
+        enabled = bool(guide) and guide['enabled']
+        if guide and 'toggle' in guide:
+            # a switch on the main window: read it each time, so it takes
+            # effect at once
+            enabled = settings.get_toggle(settings.taggify(guide['toggle'][0]), guide['toggle'][1])
+        if guide and not enabled:
+            return
+        if guide and enabled:
             # log.info('Applying channel guide %s', guide)
             # channel messages are _from_ someone, the parsers extract that.
             parser = getattr(self, guide['parser'])
@@ -844,16 +981,24 @@ class LogStream:
 
             # sometimes people don't say anything we can vocalize, like "..." so we drop any
             # non-dialog messages.
+            if channel in settings.MUTE_CHANNELS and settings.is_muted(speaker):
+                log.info('Muted player, not speaking: %s', speaker)
+                return
+
             if speaker not in ['__self__'] and dialog and dialog.strip():
                 # log.info(f"Speaking: [{channel}] {speaker}: {dialog}")
                 # speaker name, spoken dialog, channel (npc, system, player)
                 log.debug(f"Speaking: {speaker}, {dialog}, {guide['name']}")
                 
-                if settings.get_config_key('Announce Speaker', False):
+                if settings.get_config_key('Announce Speaker', False) and speaker not in settings.NARRATOR_DIRECTIONS:
                     # self-announce?  lets try it..
                     dialog = f"{speaker} says, {dialog}"
 
-                self.speaking_queue.put((speaker, dialog, guide['name']))
+                volume = settings.CHANNEL_VOLUME.get(channel)
+                if volume is None:
+                    self.speaking_queue.put((speaker, dialog, guide['name']))
+                else:
+                    self.speaking_queue.put((speaker, dialog, guide['name'], volume))
             else:
                 log.debug('Not speaking: %s', lstring)
 
@@ -982,7 +1127,7 @@ Ten missions, ends in fight against AV Vandal'''
         lstring = ""
 
         # New character selected
-        self.ssay('Log file found')
+        log.info('Log file found')  # not spoken: "Welcome back" says it all
         self.find_character_login()
         
         log.info('Clearing damage data')
@@ -1031,6 +1176,14 @@ Ten missions, ends in fight against AV Vandal'''
                             log.debug('Invoking channel_messager()')
                             self.channel_messager(lstring, line_string)
                             log.debug('Returned from channel_messager()')
+                            continue
+
+                        if self.ZONE_EVENT_PATTERN.match(line_string) and settings.get_toggle(
+                            settings.taggify('Speak Zone Events'), 'on'
+                        ):
+                            self.speaking_queue.put(
+                                (settings.ZONE_EVENT_SPEAKER, plainstring(line_string), "npc")
+                            )
                             continue
 
                         if lstring[0] == "You":

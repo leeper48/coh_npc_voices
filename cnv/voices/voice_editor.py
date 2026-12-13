@@ -2,6 +2,7 @@
 import logging
 import os
 import tkinter as tk
+from tkinter import font as tkfont
 from tkinter import ttk
 
 import customtkinter as ctk
@@ -1196,7 +1197,18 @@ class ListSide(ctk.CTkFrame):
             columns=columns, 
             show=''
         )
-        self.character_tree.column('name', width=200, stretch=tk.YES)       
+        # ttk rows are a fixed 20 pixels unless told otherwise, which crops
+        # the names on screens scaled above 100%.  Size rows from the font,
+        # and the column from the same scaling the rest of the window uses.
+        row_font = tkfont.nametofont(
+            ttk.Style().lookup('Treeview', 'font') or 'TkDefaultFont'
+        )
+        ttk.Style().configure(
+            'Treeview', rowheight=row_font.metrics('linespace') + 6
+        )
+        self.character_tree.column(
+            'name', width=int(self._apply_widget_scaling(220)), stretch=tk.YES
+        )
         self.refresh_character_list()
         self.character_tree.grid(column=0, row=1, sticky='nsew')
 

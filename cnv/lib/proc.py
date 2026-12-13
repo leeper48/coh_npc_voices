@@ -44,7 +44,19 @@ def send_chatstring(message):
     keyboard.typewrite(message)
 
 
+# Sidekick used to tell your own character its name, level, powersets and
+# archetype on attach, by pressing Enter and typing into the game.  With an AFK
+# message bound to Enter, every self-tell gets an auto-reply, which is itself a
+# tell to yourself, and the loop ends in a chat ban.  Leave this off unless your
+# Enter key only opens chat.
+SEND_SELF_TELLS = False
+
+
 def send_log_lock(timeout=10):
+    if not SEND_SELF_TELLS:
+        log.info('Not sending [SIDEKICK] tells to yourself (SEND_SELF_TELLS is off)')
+        return
+
     # this will block until coh is the foreground
     start = int(time.time())
     success = False

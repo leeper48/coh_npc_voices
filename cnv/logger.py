@@ -43,6 +43,8 @@ def init(DEBUG=False):
                 'formatter': 'standard',
                 'class': QueueHandler,
                 'listener': AutoStartLogQueueListener,
+                # Python 3.12.0-3.12.3 refuse a QueueHandler without this key.
+                'handlers': [],
                 'queue': {
                     "()": 'queue.Queue',
                     'maxsize': 100

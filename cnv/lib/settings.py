@@ -1,3 +1,4 @@
+import csv
 import datetime
 import hashlib
 import inspect
@@ -5,6 +6,8 @@ import json
 import logging
 import os
 import re
+
+from cnv.lib import names
 
 LOGLEVEL = logging.INFO
 # this is the ultimate fallback engine if there is nothing configured
@@ -127,6 +130,31 @@ def get_toggle(key, default="off"):
         key=f'toggle_{key}',
         default=default
     ) == "on"
+
+
+# Players whose chat is not read aloud in these channels.  Team, league,
+# supergroup and tells are people you chose to be with, so a mute doesn't
+# cover those.
+MUTE_CHANNELS = ("Local", "Broadcast")
+
+# Channels spoken quieter than everything else; 1.0 is normal.
+CHANNEL_VOLUME = {"Broadcast": 0.6}
+
+
+def get_muted():
+    return list(get_config_key("muted_players", []) or [])
+
+
+def is_muted(player_name):
+    return (player_name or "").strip().lower() in [m.lower() for m in get_muted()]
+
+
+def set_muted(player_name, muted=True):
+    name = (player_name or "").strip()
+    names = [m for m in get_muted() if m.lower() != name.lower()]
+    if muted and name:
+        names.append(name)
+    set_config_key("muted_players", names)
 
 
 def get_alias(group):
@@ -277,8 +305,509 @@ def get_npc_data(character_name):
     return ALL_NPC.get(character_name)
 
 
+# An NPC with one of these words in its name is female whatever all_npcs.json
+# says ("Girlfriend From Hell" is recorded there as male).
+FEMALE_NPC_NAME_WORDS = ('girlfriend', 'succubus')
+
+# When the game data gives an NPC no gender, it is female if its group has one
+# of these words in its name (Knives of Artemis, Carnival of Shadows and their
+# variants) and male otherwise.
+FEMALE_NPC_GROUP_WORDS = ('knives', 'artemis', 'carnival')
+
+
+# Whole words that make an NPC female whatever the game data says (it lists
+# Ghost Widow and Sea Witch as male).
+FEMALE_NPC_TITLE_WORDS = (
+    'widow', 'witch', 'goddess', 'mistress', 'priestess', 'princess',
+    'queen', 'empress', 'duchess', 'baroness', 'countess', 'lady', 'madame',
+    'madam', 'mother', 'sister', 'woman', 'girl', 'mrs', 'miss', 'ms',
+)
+
+
+# Player names.  Nothing in the log says whether a player's character is a
+# man or a woman, but the name often does: "Ice Queen", "Captain Bob",
+# "Firegirl".  Checked when a player is first given a voice.
+PLAYER_FEMALE_WORDS = FEMALE_NPC_TITLE_WORDS + (
+    'gal', 'lass', 'lassie', 'maiden', 'maid', 'mom', 'mama', 'momma', 'mum', 'mommy',
+    'granny', 'grandma', 'nana', 'aunt', 'auntie', 'daughter', 'wife', 'bride', 'belle',
+    'diva', 'dame', 'heroine', 'huntress', 'sorceress', 'enchantress', 'temptress',
+    'seductress', 'actress', 'waitress', 'vixen', 'siren', 'valkyrie', 'nymph', 'fairy',
+    'faerie', 'pixie', 'mermaid', 'nun', 'abbess', 'matron', 'she', 'her', 'chick',
+    'babe', 'doll', 'señora', 'senora', 'senorita', 'mademoiselle', 'frau', 'fraulein',
+    'femme', 'female', 'woman', 'women', 'girls', 'ladies', 'witches', 'sis', 'gurl', 'grrl',
+)
+PLAYER_MALE_WORDS = (
+    'man', 'boy', 'guy', 'dude', 'bro', 'mr', 'mister', 'sir', 'lord', 'king', 'prince',
+    'duke', 'baron', 'count', 'emperor', 'father', 'dad', 'daddy', 'papa', 'pappy',
+    'grandpa', 'gramps', 'uncle', 'brother', 'son', 'husband', 'groom', 'gentleman',
+    'lad', 'laddie', 'fella', 'monk', 'friar', 'abbot', 'wizard', 'warlock', 'sorcerer',
+    'actor', 'waiter', 'hero', 'huntsman', 'he', 'him', 'his', 'señor', 'senor', 'monsieur',
+    'herr', 'male', 'men', 'boys', 'guys', 'kings', 'bloke', 'chap', 'boi', 'daddio',
+)
+# single words ending in "man" / "boy" / "girl"... that aren't about a man or a girl
+PLAYER_NOT_COMPOUND = (
+    'human', 'german', 'roman', 'shaman', 'talisman', 'ottoman', 'norman', 'caiman',
+    'woman', 'superhuman', 'inhuman', 'nonhuman', 'atman', 'yeoman',
+)
+# only endings that rarely turn up by accident ("Darkness", "Thinking" and
+# "Glass" ruled out "ess", "king" and "lass")
+PLAYER_FEMALE_ENDINGS = ('girl', 'gurl', 'grrl', 'woman', 'lady', 'queen', 'witch', 'maiden',
+                         'ette', 'ella', 'belle')
+PLAYER_MALE_ENDINGS = ('man', 'boy', 'guy', 'dude')
+PLAYER_MALE_NAMES = set("""
+aaron adam adrian alan albert alex alexander alfred andrew andy anthony arthur ben benjamin
+bill billy bob bobby brad bradley brandon brian bruce bryan carl carlos charles charlie chris
+christopher chuck clark craig dan daniel danny dave david dennis derek dick don donald doug
+douglas drew dylan earl ed eddie edward eric ernest ethan eugene evan frank fred frederick gabriel
+gary george gerald glenn gordon greg gregory hank harold harry henry howard ian isaac ivan jack
+jacob jake james jason jeff jeffrey jeremy jerry jim jimmy joe joel john johnny jon jonathan
+jose joseph josh joshua juan justin keith ken kenneth kevin kurt kyle larry lawrence lee leo
+leon leonard logan louis lucas luke marcus mark martin marvin matt matthew max michael mike
+nathan neil nicholas nick noah norman oliver oscar patrick paul pete peter phil philip ralph
+randy ray raymond rich richard rick rob robert roger ron ronald roy russell ryan sam samuel
+scott sean seth shane shawn simon stan stanley stephen steve steven ted terry thomas tim
+timothy todd tom tommy tony travis trevor troy tyler victor vincent walter warren wayne
+will william zach zachary
+""".split())
+
+
+def guess_player_gender(name):
+    """
+    ('Male' | 'Female', why) when a player's name gives it away, else
+    (None, why).  Words are checked before endings, female before male
+    ("woman" ends in "man").
+    """
+    if not name:
+        return None, "no name"
+    # "FireGirl" and "Fire_Girl" are two words too
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)
+    words = [w for w in re.findall(r"[a-zñ]+", spaced.lower()) if w]
+    if not words:
+        return None, "no words in the name"
+
+    for word in words:
+        if word in PLAYER_FEMALE_WORDS:
+            return "Female", f'"{word}" in the name'
+    for word in words:
+        if word in PLAYER_MALE_WORDS:
+            return "Male", f'"{word}" in the name'
+
+    # a first name: only real name words, and not little ones like "The"
+    for word in words:
+        if word in names.TITLES:
+            continue
+        if word in names.FEMALE_NAMES:
+            return "Female", f'"{word}" is a girl\'s name'
+        if word in PLAYER_MALE_NAMES:
+            return "Male", f'"{word}" is a boy\'s name'
+
+    for word in words:
+        if word in PLAYER_NOT_COMPOUND or len(word) < 5:
+            continue
+        for ending in PLAYER_FEMALE_ENDINGS:
+            if word.endswith(ending) and len(word) > len(ending) + 1:
+                return "Female", f'"{word}" ends in "{ending}"'
+        for ending in PLAYER_MALE_ENDINGS:
+            if word.endswith(ending) and len(word) > len(ending) + 1:
+                return "Male", f'"{word}" ends in "{ending}"'
+
+    return None, "nothing in the name says"
+
+
+def has_female_title(character_name):
+    words = re.findall(r"[a-z]+", (character_name or '').lower())
+    return any(word in FEMALE_NPC_TITLE_WORDS for word in words)
+
+
+def _has_word(text, words):
+    text = (text or '').lower()
+    return any(word in text for word in words)
+
+
+# Your own corrections: a spreadsheet of NPC names where anything typed in the
+# "Change to" column (Male or Female) wins over every other rule.  Rows can be
+# added for NPCs that aren't listed.  Read once, when Sidekick starts.
+NPC_GENDER_CSV = os.path.join(
+    os.path.dirname(__file__),
+    "..", "..",
+    "npc_voice_genders.csv"
+)
+_gender_overrides = None
+_robot_overrides = {}
+_demon_overrides = {}
+_accent_overrides = {}
+_rikti_overrides = {}
+_enemy_overrides = {}
+_kind_overrides = {"Ghost": {}, "Zombie": {}}
+
+
+def get_gender_override(character_name):
+    global _gender_overrides
+    if _gender_overrides is None:
+        _gender_overrides = {}
+        try:
+            with open(NPC_GENDER_CSV, "r", encoding="utf-8-sig", newline="") as h:
+                for row in csv.DictReader(h):
+                    name = (row.get("Name") or "").strip().lower()
+                    robot = (row.get("Robot effect") or "").strip().lower()
+                    if name and robot[:1] in ("y", "n"):
+                        _robot_overrides[name] = robot[0] == "y"
+                    for kind, table in _kind_overrides.items():
+                        flag = (row.get(kind + " effect") or "").strip().lower()
+                        if name and flag[:1] in ("y", "n"):
+                            table[name] = flag[0] == "y"
+                    enemy = (row.get("Enemy") or "").strip().lower()
+                    if name and enemy[:1] in ("y", "n"):
+                        _enemy_overrides[name] = enemy[0] == "y"
+                    rikti = (row.get("Rikti effect") or "").strip().lower()
+                    if name and rikti[:1] in ("y", "n"):
+                        _rikti_overrides[name] = rikti[0] == "y"
+                    accent = (row.get("Accent") or "").strip()
+                    if name and accent:
+                        _accent_overrides[name] = accent
+                    demon = (row.get("Demon effect") or "").strip().lower()
+                    if name and demon[:1] in ("y", "n"):
+                        _demon_overrides[name] = demon[0] == "y"
+                    change = (row.get("Change to") or "").strip().lower()
+                    if not change and (row.get("Group") or "").startswith("(wiki"):
+                        # a name taken from the Homecoming wiki: the game
+                        # data doesn't have it, so the spreadsheet's own
+                        # answer is the only record of its gender.
+                        change = (row.get("Sidekick voice") or "").strip().lower()
+                    if name and change[:1] in ("m", "f"):
+                        _gender_overrides[name] = (
+                            "Male" if change[0] == "m" else "Female"
+                        )
+        except FileNotFoundError:
+            pass
+        except Exception as err:
+            log.warning("Could not read %s: %s", NPC_GENDER_CSV, err)
+
+    return _gender_overrides.get((character_name or "").strip().lower())
+
+
+# NPCs that get the "Robot" voice effects from presets.json.
+# Whole groups that are machines:
+ROBOT_GROUP_PATTERN = re.compile(
+    r"clockwork|automaton|robot|turret|drone|warworks", re.I
+)
+ROBOT_GROUPS = ("Positron", "Paragon Patrol")
+# Machines inside groups that are mostly people (Nemesis, Council, Malta...):
+ROBOT_NAME_PATTERN = re.compile(
+    r"(\bbots?\b|\w*(?:hover|arachno|robo|nano|war|battle|jump)bots?\b|\brobots?\b|\bdroids?\b|\bdrones?\b|\bmechs?\b|\bmek\b"
+    r"|\bjaeger\b|\bwar ?hulk\b|\bautomatons?\b|\bandroids?\b|\bturrets?\b"
+    r"|\bclockwork\b|\bclass titan\b|\bkronos\b|\bbattle orb\b"
+    r"|\boscillator\b|\bzenith\b|\bfake nemesis\b|\bcataphract\b"
+    r"|\b\d*[A9]CU\b|\bcolossus\b)", re.I
+)
+# Praetorian machines whose names don't say so; their descriptions do.
+ROBOT_DESCRIPTION_PATTERN = re.compile(
+    r"\b(robots?|robotic|automatons?|androids?)\b", re.I
+)
+ROBOT_NAMES = (
+    "Citadel", "Luminary", "Mechannie", "Flat Nemesis", "Nemesis?",
+    "Prototype_Fake Nemesis",
+)
+
+
+def is_robot(character_name, group_name=None):
+    """
+    Should this NPC's voice get the robot effects?  The "Robot effect"
+    column of npc_voice_genders.csv (Yes / No) wins over these rules.
+    """
+    get_gender_override(character_name)  # makes sure the spreadsheet is read
+    override = _robot_overrides.get((character_name or "").strip().lower())
+    if override is not None:
+        return override
+
+    npc_data = get_npc_data(character_name) or {}
+    group_name = npc_data.get("group_name") or group_name or ""
+    if group_name.startswith("(wiki"):
+        # a named person from the wiki ("Kristof Jaeger"): only an
+        # unmistakable name counts
+        return bool(re.search(r"\b(robot|clockwork|automaton|android)\b", character_name or "", re.I))
+
+    if ROBOT_GROUP_PATTERN.search(group_name) or group_name in ROBOT_GROUPS:
+        return True
+    if ROBOT_NAME_PATTERN.search(character_name or ""):
+        return True
+    if character_name in ROBOT_NAMES:
+        return True
+    if group_name == "Praetorians" and ROBOT_DESCRIPTION_PATTERN.search(
+        npc_data.get("description") or ""
+    ):
+        return True
+    return False
+
+
+# Accents.  The newer ElevenLabs models (eleven_v3, eleven_v4) follow a
+# direction in square brackets at the start of a line instead of reading it
+# out, so an accent is just a tag put in front of what the NPC says.
+# Groups whose members speak with an accent:
+ACCENT_GROUPS = (
+    (re.compile(r"^(5th ?column|council)", re.I), "German"),
+    (re.compile(r"^(romans|cimeroran)", re.I), "Greek"),
+    (re.compile(r"^malta", re.I), "Russian"),
+    (re.compile(r"^carnival", re.I), "French"),
+    (re.compile(r"^tsoo", re.I), "Japanese"),
+    (re.compile(r"^spetsnaz", re.I), "Russian"),
+    (re.compile(r"^(red ?caps|tuatha|fir bolg|cabal)", re.I), "Irish"),
+    (re.compile(r"^(midnight_squad|midnighter|ex-midnighter|legacy ?chain)", re.I), "British"),
+    # A value in square brackets is used as the whole direction, for a way of
+    # speaking that isn't simply "a thick <somewhere> accent".
+    (re.compile(r"^nemesis", re.I), "[old-fashioned, aristocratic German accent]"),
+    (re.compile(r"^(the ?family|family|mooks)$", re.I), "[thick New York Italian mobster accent]"),
+    (re.compile(r"^spectralpirates", re.I), "[classic growling pirate accent]"),
+    (re.compile(r"^circle ?of ?thorns", re.I), "[archaic, theatrical, ominous]"),
+    (re.compile(r"^trolls", re.I), "[slow, slurred, dim-witted]"),
+    (re.compile(r"^(freakshow|freaklok)", re.I), "[manic, unhinged, cackling]"),
+    (re.compile(r"^(skulls|hellions|outcasts|warriors)", re.I), "[street-tough, sneering gang member]"),
+)
+# The wording that worked best by ear; {accent} is the name above (or whatever
+# is typed in the "Accent" column of npc_voice_genders.csv).
+ACCENT_TAG = "[thick, heavy {accent} accent] "
+# The accent comes through more strongly when the voice is allowed to act;
+# new accented NPCs start at this Stability.
+ACCENT_STABILITY = 0.2
+
+
+# Named mission bosses ("Archon Roget") aren't in the game data, but their
+# rank says whose side they're on.
+TITLE_GROUPS = (
+    (re.compile(r"^(archon|adjutant|vampyr|nightwolf|warwolf)\b", re.I), "Council"),
+    (re.compile(r"^(oberst|unteroffizier|kommandant)\b", re.I), "5thColumn"),
+    (re.compile(r"^(sapper|gunslinger|tac ops|operation engineer|operation officer)\b", re.I), "Malta"),
+    (re.compile(r"^(seneschal|ring mistress|harlequin|attendant|strongman)\b", re.I), "Carnival"),
+    (re.compile(r"^(centurion|legionary|immunes)\b", re.I), "Romans"),
+)
+
+
+def group_from_title(character_name):
+    """The group a rank at the start of a name implies, or ''."""
+    for pattern, group in TITLE_GROUPS:
+        if pattern.search(character_name or ""):
+            return group
+    return ""
+
+
+def get_accent(character_name, group_name=None):
+    """
+    The accent this NPC speaks with ("German"), or None.  The "Accent" column
+    of npc_voice_genders.csv wins: an accent name there sets it, "None"
+    removes it.  Robots don't get one.
+    """
+    get_gender_override(character_name)  # makes sure the spreadsheet is read
+    override = _accent_overrides.get((character_name or "").strip().lower())
+    if override is not None:
+        return None if override.lower() in ("none", "no", "-") else override
+
+    npc_data = get_npc_data(character_name) or {}
+    group_name = npc_data.get("group_name") or group_name or group_from_title(character_name)
+    for pattern, accent in ACCENT_GROUPS:
+        if pattern.search(group_name):
+            return None if is_robot(character_name, group_name) else accent
+    return None
+
+
+# How NPCs deliver their lines.  Like an accent, this is a direction in
+# square brackets that the newer ElevenLabs models act out.  Set it to "" to
+# go back to a neutral read.
+NPC_DELIVERY_TAG = "[excited, intense, energetic] "
+# A steadier voice is a flatter voice.  New NPCs get a Stability somewhere in
+# this range instead of anywhere from 0 to 1.
+NPC_STABILITY_RANGE = (0.25, 0.45)
+
+
+# Enemies sound angry.  An NPC the game data files under a group is an enemy
+# unless the group is one of these friendly ones; an NPC the game data doesn't
+# know (people in the street, contacts) is not.  The "Enemy" column of
+# npc_voice_genders.csv (Yes / No) wins.
+ENEMY_DELIVERY_TAG = "[angry, aggressive, intense] "
+FRIENDLY_GROUP_PATTERN = re.compile(
+    r"civilian|citizen|hapless|business|^actor|^actress|^ally$|adventurer|asylum staff|^bank$"
+    r"|scientist|^store$|tailor|trainer|hero|freedom|longbow|paragon ?police|^ppd$|^vanguard"
+    r"|romans_good|^magi$|midnight_squad|midnighter|legacy ?chain|^pets?$|npc_|companion"
+    r"|diplomat|doctor|teacher|professor|curator|employee|assistant|representative"
+    r"|shining stars|dawn patrol|the protectors|vindicators|ouroboros|dj zero|dockworkers"
+    r"|prisoner$|victim|returning human|^soldier$|u\.n\.|fbsa|wspdr|v\.i\.p|singer|crooner"
+    r"|entrepreneur|real estate|cryptographer|dept\.|peacebringers|hammers of justice"
+    r"|^unknown$|\?\?\?|container|objective|^event$|^test$|group description|miscellaneous"
+    r"|customcritter|civic squad|sentinels|^independent$|^medical$|^research$|woodsman"
+    r"|dream doctor|mastermindpets|colleague|^store$|barrels|technician\?|^relic$|artifact", re.I
+)
+
+
+def is_enemy(character_name, group_name=None):
+    get_gender_override(character_name)  # makes sure the spreadsheet is read
+    override = _enemy_overrides.get((character_name or "").strip().lower())
+    if override is not None:
+        return override
+    npc_data = get_npc_data(character_name) or {}
+    group_name = npc_data.get("group_name") or group_name or group_from_title(character_name)
+    if not group_name or group_name.startswith("("):
+        return False  # not in the game data: someone in the street, a contact
+    return not FRIENDLY_GROUP_PATTERN.search(group_name)
+
+
+def accent_direction(accent):
+    """ "German" -> "[thick, heavy German accent] "; "[a whole direction]" as it is."""
+    if not accent:
+        return ""
+    if accent.startswith("["):
+        return accent.rstrip() + " "
+    return ACCENT_TAG.format(accent=accent)
+
+
+# Voices that aren't anyone in the game: the name Sidekick files their lines
+# under, and the direction they are read with.
+ZONE_EVENT_SPEAKER = "Zone Events"
+NARRATOR_DIRECTIONS = {
+    ZONE_EVENT_SPEAKER: "[epic movie trailer narrator, deep, booming, dramatic] ",
+}
+
+
+def get_accent_tag(character_name, group_name=None):
+    """The directions put in front of an NPC's line: accent, then delivery."""
+    if character_name in NARRATOR_DIRECTIONS:
+        return NARRATOR_DIRECTIONS[character_name]
+    accent = get_accent(character_name, group_name)
+    delivery = ENEMY_DELIVERY_TAG if is_enemy(character_name, group_name) else NPC_DELIVERY_TAG
+    return accent_direction(accent) + delivery
+
+
+# NPCs that get the "Rikti" (alien) voice effects from presets.json.
+RIKTI_GROUP_PATTERN = re.compile(r"^rikti", re.I)
+RIKTI_NAME_PATTERN = re.compile(r"\brikti\b", re.I)
+RIKTI_NOT_PATTERN = re.compile(r"\bfreak\b|\bcrate\b|\bmonkey\b", re.I)
+
+
+def is_rikti(character_name, group_name=None):
+    """
+    Should this NPC's voice get the Rikti effects?  The "Rikti effect" column
+    of npc_voice_genders.csv (Yes / No) wins.  Rikti machines are robots.
+    """
+    get_gender_override(character_name)  # makes sure the spreadsheet is read
+    override = _rikti_overrides.get((character_name or "").strip().lower())
+    if override is not None:
+        return override
+    npc_data = get_npc_data(character_name) or {}
+    group_name = npc_data.get("group_name") or group_name or ""
+    if RIKTI_NOT_PATTERN.search(character_name or "") or is_robot(character_name, group_name):
+        return False
+    return bool(RIKTI_GROUP_PATTERN.search(group_name) or RIKTI_NAME_PATTERN.search(character_name or ""))
+
+
+# Ghosts and zombies: more kinds of NPC with a voice effect preset of their
+# own in presets.json.  Each has a "<Kind> effect" column (Yes / No) in
+# npc_voice_genders.csv that wins over these rules.
+KIND_RULES = {
+    "Ghost": {
+        "groups": re.compile(
+            r"^(apparitions$|croatoaghosts|ghosts|spectralpirates|phantoms essence"
+            r"|sirenscallphantom|transparent terrors|timeechoes|tormented victim|the dead)", re.I),
+        "names": re.compile(
+            r"\b(ghosts?|spirits?|spectres?|specters?|spectral|phantoms?|apparitions?|wraiths?"
+            r"|banshees?|poltergeists?|souls?|echo of)\b", re.I),
+        "not": re.compile(
+            r"\bppd\b|wolf spider|p\.e\.a\.c\.e|\b(tree|ship|portal|panther|ink|guide|master|mage"
+            r"|decoy|beast|soulless|fire spirit)\b", re.I),
+    },
+    "Zombie": {
+        "groups": re.compile(
+            r"^(zombies|abominations|decayingeidolons|dr\. kane's horrors|freaklok|ghouls)", re.I),
+        "names": re.compile(
+            r"\b(zombies?|'zoombie'|cadavers?|abominations?|eidolons?|husks?|corpses?|reanimated"
+            r"|undead|mummy|mummified|ghouls?|ghoulish|lich|shambler|shambling)\b", re.I),
+        "not": re.compile(r"\bbomb\b|\bchamber\b|lichen", re.I),
+    },
+}
+
+
+def is_kind(kind, character_name, group_name=None):
+    """Is this NPC a "Ghost" / "Zombie"?  Demons and robots are neither."""
+    get_gender_override(character_name)  # makes sure the spreadsheet is read
+    override = _kind_overrides[kind].get((character_name or "").strip().lower())
+    if override is not None:
+        return override
+    rules = KIND_RULES[kind]
+    npc_data = get_npc_data(character_name) or {}
+    group_name = npc_data.get("group_name") or group_name or ""
+    name = character_name or ""
+    if rules["not"].search(name) or is_robot(name, group_name) or is_demon(name, group_name):
+        return False
+    if group_name.startswith("(wiki"):
+        return False  # named people from the wiki: set these by hand
+    return bool(rules["groups"].search(group_name) or rules["names"].search(name))
+
+
+def get_kind(character_name, group_name=None):
+    """The first of KIND_RULES this NPC belongs to, or None."""
+    for kind in KIND_RULES:
+        if is_kind(kind, character_name, group_name):
+            return kind
+    return None
+
+
+# NPCs that get the "Demon" voice effects from presets.json.
+DEMON_GROUP_PATTERN = re.compile(r"demons\b|demonic|demon summoning|batzul|dark fiends", re.I)
+DEMON_NAME_PATTERN = re.compile(
+    r"\b(demons?|demonlings?|daemons?|behemoth|hellfrost|hellfire|hordelings?"
+    r"|succubus|fiends?|imps?|bat'?zul|baphomet|caleb|lilitu|gargoyles?"
+    r"|infernal|possessed|envoy of shadow)\b", re.I
+)
+
+
+def is_demon(character_name, group_name=None):
+    """
+    Should this NPC's voice get the demon effects?  The "Demon effect"
+    column of npc_voice_genders.csv (Yes / No) wins over these rules.
+    """
+    get_gender_override(character_name)  # makes sure the spreadsheet is read
+    override = _demon_overrides.get((character_name or "").strip().lower())
+    if override is not None:
+        return override
+
+    npc_data = get_npc_data(character_name) or {}
+    group_name = npc_data.get("group_name") or group_name or ""
+    if group_name.startswith("(wiki"):
+        # a named person from the wiki: only an unmistakable name counts
+        return bool(re.search(r"\b(demon|daemon|succubus)\b", character_name or "", re.I))
+
+    if DEMON_GROUP_PATTERN.search(group_name):
+        return True
+    return bool(DEMON_NAME_PATTERN.search(character_name or ""))
+
+
+def guess_npc_gender(character_name, group_name=None):
+    """
+    The gender to voice an NPC with when all_npcs.json doesn't know it or
+    lists it as neuter: male, apart from the exceptions above.  Returns
+    (gender, reason).
+    """
+    override = get_gender_override(character_name)
+    if override:
+        return override, "your correction"
+    if _has_word(character_name, FEMALE_NPC_NAME_WORDS):
+        return "Female", "name contains girlfriend/succubus"
+    if _has_word(group_name, FEMALE_NPC_GROUP_WORDS):
+        return "Female", "Knives/Carnival group"
+    # a background NPC (not in the game data) with a girl's name
+    if not get_npc_data(character_name) and names.looks_like_girls_name(character_name):
+        return "Female", "girl's name"
+    return "Male", "default"
+
+
 def get_npc_gender(character_name):
     # what is this characters gender (if it has one)?
+    override = get_gender_override(character_name)
+    if override:
+        return override
+
+    if _has_word(character_name, FEMALE_NPC_NAME_WORDS):
+        return "Female"
+    if has_female_title(character_name):
+        return "Female"
+
     npc_data = get_npc_data(character_name)
     gender = None
     if npc_data:

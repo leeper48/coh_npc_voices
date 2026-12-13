@@ -1,6 +1,8 @@
 
 import logging
 import multiprocessing
+import threading
+import time
 import tkinter as tk
 from datetime import datetime, timedelta
 
@@ -10,6 +12,8 @@ import matplotlib.dates as mdates
 # import numpy as np
 from cnv.chatlog import npc_chatter
 from cnv.lib import settings
+from cnv.lib import usage
+from cnv.lib import player_voice
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 from sqlalchemy import func, select
@@ -539,12 +543,29 @@ class DamageFrame(ctk.CTkScrollableFrame):
             row_index += 2
 
 
+def game_is_running():
+    """Is the City of Heroes client running right now?"""
+    try:
+        import subprocess
+        listing = subprocess.run(
+            ['tasklist', '/FI', 'IMAGENAME eq cityofheroes.exe', '/NH', '/FO', 'CSV'],
+            capture_output=True, text=True, timeout=10,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        ).stdout
+        return 'cityofheroes.exe' in listing.lower()
+    except Exception as err:
+        log.warning('Could not check whether the game is running: %s', err)
+    return False
+
+
 class ChatterService:
     def start(self, event_queue, speaking_queue):
         log.info('ChatterService.start()')
         
         npc_chatter.TightTTS(speaking_queue, event_queue)
-        speaking_queue.put((None, "Attaching to most recent log...", 'system'))
+        # attaching is announced only by the "Welcome back <character>" that
+        # follows; the step-by-step lines were just noise
+        # speaking_queue.put((None, "Attaching to most recent log...", 'system'))
 
         logdir = settings.log_dir()
 
@@ -588,6 +609,147 @@ class Chatter(ctk.CTkFrame):
 
         self.chatter_service = ChatterService()
 
+        # how much has gone to ElevenLabs
+        self.usage_text = tk.StringVar(value=usage.summary())
+        self.usage_account = None
+        self.usage_account_checked = 0
+        ctk.CTkLabel(
+            self, textvariable=self.usage_text, anchor="e"
+        ).grid(column=1, row=0, sticky="e", padx=10)
+        self.after(3000, self.refresh_usage)
+
+        # the players most recently given a voice, each with a male / female
+        # switch for when the random pick was wrong
+        self.players_frame = ctk.CTkFrame(self, fg_color="transparent")
+        self.players_frame.grid(column=0, row=1, columnspan=3, sticky="ew", pady=(6, 0))
+        self.players_frame.columnconfigure(2, weight=1)
+        self.players_shown = None
+        self.after(1500, self.refresh_players)
+
+        # attach without being asked once the game is running; keep looking
+        # for it for a while after launch, then give up
+        self.auto_attach_started = time.monotonic()
+        self.auto_attach_off = False
+        self.after(2000, self.auto_attach)
+
+    PLAYERS_EVERY_MS = 3000
+    PLAYERS_SHOWN = 5
+
+    def refresh_players(self):
+        """Keep the list of recently voiced players current."""
+        try:
+            hero = models.get_hero()
+            players = player_voice.recent_players(
+                self.PLAYERS_SHOWN, exclude=hero.name if hero else None
+            )
+            if players != self.players_shown:
+                self.players_shown = players
+                self.draw_players(players)
+        except Exception as err:
+            log.warning('Could not list recent players: %s', err)
+        self.after(self.PLAYERS_EVERY_MS, self.refresh_players)
+
+    def draw_players(self, players):
+        for widget in self.players_frame.winfo_children():
+            widget.destroy()
+        ctk.CTkLabel(
+            self.players_frame, text="Recent player voices", anchor="w",
+            font=ctk.CTkFont(weight="bold"),
+        ).grid(column=0, row=0, columnspan=2, sticky="w", padx=4)
+        # zone-wide chat can be a lot: one switch to stop reading it
+        broadcast = ctk.CTkSwitch(
+            self.players_frame, text="Speak Broadcast", onvalue="on", offvalue="off",
+            command=lambda: settings.set_toggle(
+                settings.taggify('Speak Broadcast'), self.broadcast_switch.get()
+            ),
+        )
+        if settings.get_toggle(settings.taggify('Speak Broadcast'), 'on'):
+            broadcast.select()
+        self.broadcast_switch = broadcast
+        broadcast.grid(column=2, row=0, columnspan=2, sticky="e", padx=8)
+        if not players:
+            ctk.CTkLabel(
+                self.players_frame, text="No players have spoken yet.", anchor="w"
+            ).grid(column=0, row=1, columnspan=3, sticky="w", padx=4)
+            return
+        for row, player in enumerate(players, start=1):
+            ctk.CTkLabel(
+                self.players_frame, text=player["name"], anchor="w"
+            ).grid(column=0, row=row, sticky="w", padx=(4, 12), pady=1)
+            switch = ctk.CTkSegmentedButton(
+                self.players_frame, values=["Male", "Female"],
+                command=lambda gender, character_id=player["id"]: self.set_player_gender(character_id, gender),
+            )
+            if player["gender"] in ("Male", "Female"):
+                switch.set(player["gender"])
+            switch.grid(column=1, row=row, sticky="w", pady=1)
+            ctk.CTkLabel(
+                self.players_frame, text=player["voice"], anchor="w"
+            ).grid(column=2, row=row, sticky="w", padx=12, pady=1)
+            mute = ctk.CTkCheckBox(
+                self.players_frame, text="Mute in Local and Broadcast",
+                command=lambda name=player["name"]: self.toggle_mute(name),
+            )
+            if player["muted"]:
+                mute.select()
+            mute.grid(column=3, row=row, sticky="e", padx=8, pady=1)
+
+    def toggle_mute(self, name):
+        settings.set_muted(name, not settings.is_muted(name))
+        self.refresh_players_now()
+
+    def set_player_gender(self, character_id, gender):
+        try:
+            player_voice.set_gender(character_id, gender)
+        except Exception as err:
+            log.warning('Could not change the voice: %s', err)
+        self.players_shown = None  # redraw with the new voice
+        self.refresh_players_now()
+
+    def refresh_players_now(self):
+        hero = models.get_hero()
+        players = player_voice.recent_players(self.PLAYERS_SHOWN, exclude=hero.name if hero else None)
+        self.players_shown = players
+        self.draw_players(players)
+
+    USAGE_EVERY_MS = 15000
+    USAGE_ACCOUNT_EVERY_SECONDS = 300
+
+    def refresh_usage(self):
+        """Keep the ElevenLabs count on screen current."""
+        try:
+            if time.monotonic() - self.usage_account_checked > self.USAGE_ACCOUNT_EVERY_SECONDS or not self.usage_account_checked:
+                self.usage_account_checked = time.monotonic()
+                threading.Thread(target=self.fetch_usage_account, daemon=True).start()
+            self.usage_text.set(usage.summary(self.usage_account))
+        except Exception as err:
+            log.warning('Could not refresh ElevenLabs usage: %s', err)
+        self.after(self.USAGE_EVERY_MS, self.refresh_usage)
+
+    def fetch_usage_account(self):
+        # off the window's thread: this asks ElevenLabs
+        try:
+            from cnv.engines import elevenlabs as elevenlabs_engine
+            self.usage_account = usage.account(elevenlabs_engine.get_elevenlabs_client())
+        except Exception as err:
+            log.debug('ElevenLabs account figures not available: %s', err)
+
+    # how often to look for the game, and for how long after launch
+    AUTO_ATTACH_EVERY_MS = 10000
+    AUTO_ATTACH_FOR_SECONDS = 300
+
+    def auto_attach(self):
+        if self.attached or self.auto_attach_off:
+            # already attached, or the button was used: leave it alone
+            return
+        if game_is_running():
+            log.info('City of Heroes is running: attaching to the log')
+            self.attach_chatter()
+        elif time.monotonic() - self.auto_attach_started < self.AUTO_ATTACH_FOR_SECONDS:
+            self.after(self.AUTO_ATTACH_EVERY_MS, self.auto_attach)
+        else:
+            log.info('City of Heroes not found after %s seconds: no longer looking', self.AUTO_ATTACH_FOR_SECONDS)
+
     def attach_chatter(self):
         """
         Not sure exactly how I want to do this.  I think the best long term
@@ -595,6 +757,8 @@ class Chatter(ctk.CTkFrame):
         """
 
         if self.attached:
+            # detached by hand: don't attach again behind the user's back
+            self.auto_attach_off = True
             # we are already attached, I guess we want to stop.
             log.info('Terminating Chatter')
             self.p.terminate()
