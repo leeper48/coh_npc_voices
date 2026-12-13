@@ -94,6 +94,10 @@ def main():
         global EXIT
         EXIT = True
         log.info('Exiting...')
+        # The log-reading worker never ends by itself, and Python waits for
+        # it before exiting, which left the window frozen.  End it first.
+        for child in multiprocessing.active_children():
+            child.terminate()
         event_queue.close()
         speaking_queue.close()
         log_queue.close()

@@ -27,6 +27,11 @@ for potential in tts_engines:
 
         full_module_name = "cnv.engines." + module_name
         log.info(f'Loading {full_module_name}')
-        __import__(full_module_name, locals(), globals())
+        try:
+            __import__(full_module_name, locals(), globals())
+        except Exception as err:
+            # One engine that can't load (for instance a missing system
+            # library) shouldn't stop Sidekick; go on without that engine.
+            log.warning(f'Skipping {full_module_name}, it failed to load: {err!r}')
 
 log.info(f'* {registry.count()} TTS Engines loaded')
