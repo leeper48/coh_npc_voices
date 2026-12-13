@@ -12,6 +12,7 @@ from openai import OpenAI, RateLimitError
 from voicebox.audio import Audio
 from voicebox.types import StrOrSSML
 
+from cnv.lib import settings
 from cnv.lib.settings import diskcache
 
 from .base import MarkdownLabel, TTSEngine, registry, USE_SECONDARY
@@ -19,6 +20,11 @@ from .base import MarkdownLabel, TTSEngine, registry, USE_SECONDARY
 log = logging.getLogger(__name__)
 
 OPENAI_KEY_FILE = "openai.key"
+
+# The model that can be told how to say a line.  The older ones (tts-1,
+# tts-1-hd) only read the text.
+DEFAULT_MODEL = "gpt-4o-mini-tts"
+OLDER_MODELS = ["tts-1", "tts-1-hd"]
 
 class OpenAIAuthUI(ctk.CTkFrame):
     label = "OpenAI"
@@ -100,13 +106,15 @@ class MyOpenAI(TTSEngine):
             f"{self.key}_model"
         )
         if all_models is None:
+            # only the default goes in the saved list: a new character gets
+            # its model from that list, and should get this one
             all_models = diskcache(
                 f"{self.key}_model", [
-                    {'model': 'tts-1'},
-                    {'model': 'tts-1-hd'}
+                    {'model': DEFAULT_MODEL},
                 ]
             )
-        return [k['model'] for k in all_models]
+        names = [k['model'] for k in all_models]
+        return names + [m for m in OLDER_MODELS if m not in names]
 
     def get_voices(self) -> list:
         all_voices = diskcache(
@@ -116,18 +124,17 @@ class MyOpenAI(TTSEngine):
         if all_voices is None:
             all_voices = diskcache(
                 f"{self.key}_voice_name", [
-            {'voice_name': 'alloy', 'gender': 'Female'}, 
-            {'voice_name': 'ash', 'gender': 'Male'},  
-            # {'voice_name': 'ballad', 'gender': 'Male'}, 
-            {'voice_name': 'coral', 'gender': 'Male'}, 
+            {'voice_name': 'alloy', 'gender': 'Female'},
+            {'voice_name': 'ash', 'gender': 'Male'},
+            {'voice_name': 'ballad', 'gender': 'Male'},
+            {'voice_name': 'coral', 'gender': 'Female'},
             {'voice_name': 'echo', 'gender': 'Male'},
-            {'voice_name': 'fable', 'gender': 'Female'}, 
             {'voice_name': 'fable', 'gender': 'Male'},
-            {'voice_name': 'nova', 'gender': 'Female'}, 
+            {'voice_name': 'nova', 'gender': 'Female'},
             {'voice_name': 'onyx', 'gender': 'Male'},
-            {'voice_name': 'sage', 'gender': 'Female'}, 
-            {'voice_name': 'shimmer', 'gender': 'Female'}, 
-            # {'voice_name': 'verse', 'gender': 'Female'}, 
+            {'voice_name': 'sage', 'gender': 'Female'},
+            {'voice_name': 'shimmer', 'gender': 'Female'},
+            {'voice_name': 'verse', 'gender': 'Male'},
             ])
 
         return all_voices
@@ -154,11 +161,25 @@ class MyOpenAI(TTSEngine):
     def get_tts(self):
         voice = self.override.get('voice_name', self.config_vars["voice_name"].get())
         model = self.override.get('model', self.config_vars["model"].get())
+        if not model or model == "<unconfigured>":
+            model = DEFAULT_MODEL
+
+        # How to say it: only the newer model takes this; it goes beside the
+        # text, not in it, so nothing is read out loud.
+        instructions = ""
+        if model.startswith("gpt-4o"):
+            if self.category in (2, "player"):
+                instructions = settings.PLAYER_DELIVERY
+            elif self.category in (1, "npc"):
+                instructions = settings.direction_as_sentence(
+                    settings.get_accent_tag(self.name)
+                )
 
         return ttsOpenAI(
             # api_key=self.api_key, 
             voice=voice,
             model=model,
+            instructions=instructions,
         )
 
 
@@ -167,6 +188,8 @@ class ttsOpenAI(voicebox.tts.TTS):
     voice: str = "alloy"
     model: str = "tts-1"
     speed: float = 1.0
+    # how the line should be said, for the models that can be told
+    instructions: str = ""
 
     def get_openai_client(self):
         if hasattr(self, 'client'):
@@ -184,6 +207,15 @@ class ttsOpenAI(voicebox.tts.TTS):
 
     def get_speech(self, text: StrOrSSML) -> Audio:
         client = self.get_openai_client()
+        if client is None:
+            # no key on this PC: use the second engine instead
+            raise USE_SECONDARY
+
+        extra = {}
+        if self.instructions:
+            # passed this way because the pinned openai package is older
+            # than the "instructions" setting
+            extra["extra_body"] = {"instructions": self.instructions}
 
         log.debug(f"self.voice: {self.voice}")      
         # PCM: Similar to WAV but containing the raw samples in 24kHz (16-bit
@@ -193,7 +225,8 @@ class ttsOpenAI(voicebox.tts.TTS):
                 model=self.model,
                 voice=self.voice,
                 response_format="pcm",
-                input=text
+                input=text,
+                **extra
             )
         except RateLimitError as e:
             log.warning(f"OpenAI API rate limit exceeded: {e}")
@@ -226,3 +259,12 @@ class ttsOpenAI(voicebox.tts.TTS):
 
 # add this class to the the registry of engines
 registry.add_engine(MyOpenAI)
+
+# A new character's voice and model are picked from the saved lists, so make
+# sure they are there before anyone speaks (they are fixed lists, nothing is
+# asked of OpenAI).  Without this the first new character got no voice.
+try:
+    MyOpenAI.get_voices(MyOpenAI)
+    MyOpenAI.get_models(MyOpenAI)
+except Exception as err:
+    log.warning("Could not save the OpenAI voice and model lists: %s", err)

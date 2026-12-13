@@ -2,6 +2,7 @@ import csv
 import datetime
 import hashlib
 import inspect
+import io
 import json
 import logging
 import os
@@ -139,6 +140,92 @@ MUTE_CHANNELS = ("Local", "Broadcast")
 
 # Channels spoken quieter than everything else; 1.0 is normal.
 CHANNEL_VOLUME = {"Broadcast": 0.6}
+
+
+# Channels where a line is only spoken if there is something in it to say.
+# Zone-wide chat has its share of smileys, "o7" and "afgsddadwe" from someone
+# who didn't notice they were typing in the chat box.  Anything with a real
+# word in it is spoken, short replies and (spelled out) shorthand included.
+SENTENCE_ONLY_CHANNELS = ("Broadcast",)
+# letters next to each other on the keyboard: a sign of a slip, not a word
+KEYBOARD_RUNS = re.compile(r"asd|sdf|dfg|fgh|ghj|hjk|jkl|qwe|zxc|xcv|cvb", re.I)
+
+
+def is_key_mash(word):
+    """True for "afgsddadwe" and "asdf"; False for "okay", "hmm" and "strength"."""
+    low = word.lower()
+    if KEYBOARD_RUNS.search(low):
+        return True
+    if len(low) >= 5:
+        if not re.search(r"[aeiouy]", low):
+            return True
+        if re.search(r"[^aeiouy]{5,}", low):
+            return True
+    return False
+
+
+def looks_like_sentence(text):
+    """
+    True when there is something to say in a chat line: at least one word
+    that isn't a slip of the keyboard.  "Oh, okay." and "thank you very much"
+    are; a smiley, "o7", "^.^", a set of coordinates and "afgsddadwe" are not.
+    Judge a line after its shorthand has been spelled out.
+    """
+    text = re.sub(r"<[^>]*>", " ", text or "")
+    for piece in text.split():
+        core = piece.strip(".,!?;:\"'()[]*~-")
+        if not re.fullmatch(r"[A-Za-z]+(['\u2019-][A-Za-z]+)*", core):
+            continue  # numbers, "o7", "^.^", emoji
+        if len(core) == 1 and core.lower() not in ("a", "i", "o", "u", "k", "y"):
+            continue  # a stray letter
+        if core.lower() in ("xd", "xdd", "xp", "uwu", "owo"):
+            continue  # smileys made of letters
+        if not is_key_mash(core):
+            return True
+    return False
+
+
+# Team-advert shorthand spelled out before a line is spoken, on top of the
+# everyday ones in gamerspeak.json (an entry there wins over one here).
+CHAT_EXPANSIONS = {
+    "dfb": "Death From Below",
+    "tf": "task force",
+    "tfs": "task forces",
+    "sf": "strike force",
+    "itf": "Imperious Task Force",
+    "stf": "Statesman Task Force",
+    "lgtf": "Lady Grey Task Force",
+    "lrsf": "Lord Recluse Strike Force",
+    "msr": "Mothership Raid",
+    "wst": "weekly strike target",
+    "posi": "Positron",
+    "tinpex": "Tin Mage and Apex",
+    "hami": "Hamidon",
+    "lvl": "level",
+    "lf": "looking for",
+    "lfp": "looking for players",
+    "tyvm": "thank you very much",
+    "pls": "please",
+    "mish": "mission",
+}
+# shorthand with a number in it; applied first, in this order
+CHAT_EXPANSION_PATTERNS = (
+    (re.compile(r"&nbsp;", re.I), " "),
+    # LF4M, lf 4 m -> looking for 4 more
+    (re.compile(r"\blf\s*(\d+)\s*m\b", re.I), r"looking for \1 more"),
+    (re.compile(r"\blf(\d+)\b", re.I), r"looking for \1"),
+    # 6/8 -> 6 of 8
+    (re.compile(r"\b(\d+)\s*/\s*(\d+)\b"), r"\1 of \2"),
+    # lvl50, lv 50 -> level 50
+    (re.compile(r"\blvl?\s*(\d+)", re.I), r"level \1"),
+)
+
+
+def expand_chat_patterns(text):
+    """ "DFB LF4M 6/8" -> "DFB looking for 4 more 6 of 8" (the words come after) """
+    for pattern, replacement in CHAT_EXPANSION_PATTERNS:
+        text = pattern.sub(replacement, text or "")
+    return text
 
 
 def get_muted():
@@ -439,6 +526,24 @@ _accent_overrides = {}
 _rikti_overrides = {}
 _enemy_overrides = {}
 _kind_overrides = {"Ghost": {}, "Zombie": {}}
+# every name in the spreadsheet as it is written there, by its lower case
+_override_spelling = {}
+
+
+def _override(table, character_name):
+    """
+    What the spreadsheet says about this NPC in one of the tables above, or
+    None.  Names are matched as written.  A row whose name differs only in
+    its capitals also counts (a typing slip), unless that row is an NPC of
+    its own in the game data: the robot "IVy" is not "Ivy" in the street.
+    """
+    name = (character_name or "").strip()
+    if name in table:
+        return table[name]
+    for spelling in _override_spelling.get(name.lower(), ()):
+        if spelling != name and spelling in table and not get_npc_data(spelling):
+            return table[spelling]
+    return None
 
 
 def get_gender_override(character_name):
@@ -448,7 +553,9 @@ def get_gender_override(character_name):
         try:
             with open(NPC_GENDER_CSV, "r", encoding="utf-8-sig", newline="") as h:
                 for row in csv.DictReader(h):
-                    name = (row.get("Name") or "").strip().lower()
+                    name = (row.get("Name") or "").strip()
+                    if name and name not in _override_spelling.setdefault(name.lower(), []):
+                        _override_spelling[name.lower()].append(name)
                     robot = (row.get("Robot effect") or "").strip().lower()
                     if name and robot[:1] in ("y", "n"):
                         _robot_overrides[name] = robot[0] == "y"
@@ -483,7 +590,76 @@ def get_gender_override(character_name):
         except Exception as err:
             log.warning("Could not read %s: %s", NPC_GENDER_CSV, err)
 
-    return _gender_overrides.get((character_name or "").strip().lower())
+    return _override(_gender_overrides, character_name)
+
+
+def set_gender_override(character_name, gender, group_name=None):
+    """
+    Write a correction made in Sidekick into the "Change to" column of
+    npc_voice_genders.csv, so it is on record and still holds if this NPC's
+    voice is ever made again.  Only that NPC's line is touched; an NPC that
+    isn't listed gets a line of its own at the end.  Returns True if written.
+    """
+    name = (character_name or "").strip()
+    gender = (gender or "").strip().title()
+    if not name or gender not in ("Male", "Female"):
+        return False
+
+    def to_line(fields, ending):
+        out = io.StringIO()
+        csv.writer(out, lineterminator="").writerow(fields)
+        return out.getvalue() + ending
+
+    try:
+        with open(NPC_GENDER_CSV, "r", encoding="utf-8-sig", newline="") as h:
+            lines = h.read().splitlines(keepends=True)
+        if not lines:
+            return False
+        header = next(csv.reader([lines[0]]))
+        name_at, change_at = header.index("Name"), header.index("Change to")
+        ending = "\r\n" if lines[0].endswith("\r\n") else "\n"
+
+        found = False
+        for index, line in enumerate(lines[1:], start=1):
+            # cheap check first: most lines aren't the one
+            if name not in line:
+                continue
+            fields = next(csv.reader([line]), [])
+            if len(fields) != len(header) or fields[name_at].strip() != name:
+                continue
+            found = True
+            if fields[change_at].strip().title() != gender:
+                fields[change_at] = gender
+                lines[index] = to_line(fields, ending)
+        if not found:
+            fields = [""] * len(header)
+            fields[name_at] = name
+            fields[change_at] = gender
+            for column, value in (
+                ("Group", group_name or "(set in Sidekick)"),
+                ("Game data gender", "Unknown"),
+                ("Why", "set in Sidekick"),
+            ):
+                if column in header:
+                    fields[header.index(column)] = value
+            if not lines[-1].endswith(("\n", "\r")):
+                lines[-1] += ending
+            lines.append(to_line(fields, ending))
+
+        temp = NPC_GENDER_CSV + ".tmp"
+        with open(temp, "w", encoding="utf-8-sig", newline="") as h:
+            h.write("".join(lines))
+        os.replace(temp, NPC_GENDER_CSV)
+    except Exception as err:
+        # open in a spreadsheet program, most likely
+        log.warning("Could not write %s to %s: %s", name, NPC_GENDER_CSV, err)
+        return False
+
+    if _gender_overrides is not None:
+        _gender_overrides[name] = gender
+        if name not in _override_spelling.setdefault(name.lower(), []):
+            _override_spelling[name.lower()].append(name)
+    return True
 
 
 # NPCs that get the "Robot" voice effects from presets.json.
@@ -516,7 +692,7 @@ def is_robot(character_name, group_name=None):
     column of npc_voice_genders.csv (Yes / No) wins over these rules.
     """
     get_gender_override(character_name)  # makes sure the spreadsheet is read
-    override = _robot_overrides.get((character_name or "").strip().lower())
+    override = _override(_robot_overrides, character_name)
     if override is not None:
         return override
 
@@ -597,7 +773,7 @@ def get_accent(character_name, group_name=None):
     removes it.  Robots don't get one.
     """
     get_gender_override(character_name)  # makes sure the spreadsheet is read
-    override = _accent_overrides.get((character_name or "").strip().lower())
+    override = _override(_accent_overrides, character_name)
     if override is not None:
         return None if override.lower() in ("none", "no", "-") else override
 
@@ -639,7 +815,7 @@ FRIENDLY_GROUP_PATTERN = re.compile(
 
 def is_enemy(character_name, group_name=None):
     get_gender_override(character_name)  # makes sure the spreadsheet is read
-    override = _enemy_overrides.get((character_name or "").strip().lower())
+    override = _override(_enemy_overrides, character_name)
     if override is not None:
         return override
     npc_data = get_npc_data(character_name) or {}
@@ -675,6 +851,27 @@ def get_accent_tag(character_name, group_name=None):
     return accent_direction(accent) + delivery
 
 
+# How players' chat is read by an engine that can be told (OpenAI's
+# gpt-4o-mini-tts).  Plain words, not square brackets.  Set it to "" for a
+# neutral read.
+PLAYER_DELIVERY = (
+    "Speak like a confident comic-book superhero chatting with teammates: "
+    "lively, expressive and upbeat, at a natural pace."
+)
+
+
+def direction_as_sentence(tags):
+    """
+    "[thick, heavy German accent] [angry, aggressive, intense] " ->
+    "Speak with: thick, heavy German accent; angry, aggressive, intense."
+    For engines that take the direction beside the text instead of in it.
+    """
+    parts = [p.strip() for p in re.findall(r"\[([^\]]*)\]", tags or "") if p.strip()]
+    if not parts:
+        return ""
+    return "Speak with: " + "; ".join(parts) + "."
+
+
 # NPCs that get the "Rikti" (alien) voice effects from presets.json.
 RIKTI_GROUP_PATTERN = re.compile(r"^rikti", re.I)
 RIKTI_NAME_PATTERN = re.compile(r"\brikti\b", re.I)
@@ -687,7 +884,7 @@ def is_rikti(character_name, group_name=None):
     of npc_voice_genders.csv (Yes / No) wins.  Rikti machines are robots.
     """
     get_gender_override(character_name)  # makes sure the spreadsheet is read
-    override = _rikti_overrides.get((character_name or "").strip().lower())
+    override = _override(_rikti_overrides, character_name)
     if override is not None:
         return override
     npc_data = get_npc_data(character_name) or {}
@@ -726,7 +923,7 @@ KIND_RULES = {
 def is_kind(kind, character_name, group_name=None):
     """Is this NPC a "Ghost" / "Zombie"?  Demons and robots are neither."""
     get_gender_override(character_name)  # makes sure the spreadsheet is read
-    override = _kind_overrides[kind].get((character_name or "").strip().lower())
+    override = _override(_kind_overrides[kind], character_name)
     if override is not None:
         return override
     rules = KIND_RULES[kind]
@@ -763,7 +960,7 @@ def is_demon(character_name, group_name=None):
     column of npc_voice_genders.csv (Yes / No) wins over these rules.
     """
     get_gender_override(character_name)  # makes sure the spreadsheet is read
-    override = _demon_overrides.get((character_name or "").strip().lower())
+    override = _override(_demon_overrides, character_name)
     if override is not None:
         return override
 

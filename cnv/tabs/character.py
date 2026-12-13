@@ -622,8 +622,45 @@ class Chatter(ctk.CTkFrame):
         # switch for when the random pick was wrong
         self.players_frame = ctk.CTkFrame(self, fg_color="transparent")
         self.players_frame.grid(column=0, row=1, columnspan=3, sticky="ew", pady=(6, 0))
-        self.players_frame.columnconfigure(2, weight=1)
+        self.players_frame.columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            self.players_frame, text="Recent player voices", anchor="w",
+            font=ctk.CTkFont(weight="bold"),
+        ).grid(column=0, row=0, sticky="w", padx=4)
+        # zone-wide chat can be a lot: one switch to stop reading it
+        self.broadcast_switch = ctk.CTkSwitch(
+            self.players_frame, text="Speak Broadcast", onvalue="on", offvalue="off",
+            command=lambda: settings.set_toggle(
+                settings.taggify('Speak Broadcast'), self.broadcast_switch.get()
+            ),
+        )
+        if settings.get_toggle(settings.taggify('Speak Broadcast'), 'on'):
+            self.broadcast_switch.select()
+        self.broadcast_switch.grid(column=1, row=0, sticky="e", padx=8)
+        # the rows scroll, so the list can be longer than what fits
+        self.players_rows = ctk.CTkScrollableFrame(
+            self.players_frame, height=self.LIST_HEIGHT, fg_color="transparent"
+        )
+        self.players_rows.grid(column=0, row=1, columnspan=2, sticky="ew")
+        self.short_scrollbar(self.players_rows)
+        self.players_rows.columnconfigure(2, weight=1)
         self.players_shown = None
+
+        # the same for NPCs, where the rules guessed the gender wrong
+        self.npcs_frame = ctk.CTkFrame(self, fg_color="transparent")
+        self.npcs_frame.grid(column=0, row=2, columnspan=3, sticky="ew", pady=(6, 0))
+        self.npcs_frame.columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            self.npcs_frame, text="Recent NPC voices", anchor="w",
+            font=ctk.CTkFont(weight="bold"),
+        ).grid(column=0, row=0, sticky="w", padx=4)
+        self.npcs_rows = ctk.CTkScrollableFrame(
+            self.npcs_frame, height=self.LIST_HEIGHT, fg_color="transparent"
+        )
+        self.npcs_rows.grid(column=0, row=1, sticky="ew")
+        self.short_scrollbar(self.npcs_rows)
+        self.npcs_rows.columnconfigure(2, weight=1)
+        self.npcs_shown = None
         self.after(1500, self.refresh_players)
 
         # attach without being asked once the game is running; keep looking
@@ -632,8 +669,24 @@ class Chatter(ctk.CTkFrame):
         self.auto_attach_off = False
         self.after(2000, self.auto_attach)
 
+    @staticmethod
+    def short_scrollbar(frame):
+        """
+        A scrolling box is never shorter than its scroll bar, and the bar
+        starts out 200 tall whatever height the box was asked for.  Let the
+        bar shrink so the box can be the height it was given.
+        """
+        try:
+            frame._scrollbar.configure(height=0)
+        except Exception as err:
+            log.debug('Could not shorten the scroll bar: %s', err)
+
     PLAYERS_EVERY_MS = 3000
-    PLAYERS_SHOWN = 5
+    # how many each list holds, and how tall its scrolling box is (about
+    # four rows)
+    PLAYERS_SHOWN = 30
+    NPCS_SHOWN = 30
+    LIST_HEIGHT = 120
 
     def refresh_players(self):
         """Keep the list of recently voiced players current."""
@@ -647,47 +700,85 @@ class Chatter(ctk.CTkFrame):
                 self.draw_players(players)
         except Exception as err:
             log.warning('Could not list recent players: %s', err)
+        try:
+            npcs = player_voice.recent_npcs(self.NPCS_SHOWN)
+            if npcs != self.npcs_shown:
+                self.npcs_shown = npcs
+                self.draw_npcs(npcs)
+        except Exception as err:
+            log.warning('Could not list recent NPCs: %s', err)
         self.after(self.PLAYERS_EVERY_MS, self.refresh_players)
 
-    def draw_players(self, players):
-        for widget in self.players_frame.winfo_children():
+    def draw_npcs(self, npcs):
+        for widget in self.npcs_rows.winfo_children():
             widget.destroy()
-        ctk.CTkLabel(
-            self.players_frame, text="Recent player voices", anchor="w",
-            font=ctk.CTkFont(weight="bold"),
-        ).grid(column=0, row=0, columnspan=2, sticky="w", padx=4)
-        # zone-wide chat can be a lot: one switch to stop reading it
-        broadcast = ctk.CTkSwitch(
-            self.players_frame, text="Speak Broadcast", onvalue="on", offvalue="off",
-            command=lambda: settings.set_toggle(
-                settings.taggify('Speak Broadcast'), self.broadcast_switch.get()
-            ),
-        )
-        if settings.get_toggle(settings.taggify('Speak Broadcast'), 'on'):
-            broadcast.select()
-        self.broadcast_switch = broadcast
-        broadcast.grid(column=2, row=0, columnspan=2, sticky="e", padx=8)
-        if not players:
+        if not npcs:
             ctk.CTkLabel(
-                self.players_frame, text="No players have spoken yet.", anchor="w"
-            ).grid(column=0, row=1, columnspan=3, sticky="w", padx=4)
+                self.npcs_rows, text="No NPCs have spoken yet.", anchor="w"
+            ).grid(column=0, row=0, columnspan=3, sticky="w", padx=4)
             return
-        for row, player in enumerate(players, start=1):
+        for row, npc in enumerate(npcs):
             ctk.CTkLabel(
-                self.players_frame, text=player["name"], anchor="w"
+                self.npcs_rows, text=npc["name"], anchor="w"
             ).grid(column=0, row=row, sticky="w", padx=(4, 12), pady=1)
             switch = ctk.CTkSegmentedButton(
-                self.players_frame, values=["Male", "Female"],
+                self.npcs_rows, values=["Male", "Female"],
+                command=lambda gender, character_id=npc["id"]: self.set_npc_gender(character_id, gender),
+            )
+            if npc["gender"] in ("Male", "Female"):
+                switch.set(npc["gender"])
+            switch.grid(column=1, row=row, sticky="w", pady=1)
+            ctk.CTkLabel(
+                self.npcs_rows, text=npc["voice"], anchor="w"
+            ).grid(column=2, row=row, sticky="w", padx=12, pady=1)
+
+    def set_npc_gender(self, character_id, gender):
+        try:
+            player_voice.set_gender(character_id, gender)
+        except Exception as err:
+            log.warning('Could not change the voice: %s', err)
+        npcs = player_voice.recent_npcs(self.NPCS_SHOWN)
+        self.npcs_shown = npcs
+        self.draw_npcs(npcs)
+        self.after(300, self.record_pending)
+
+    def record_pending(self):
+        """
+        Say a line again in a voice that was just changed.  One line each
+        time round, so the window isn't held up for all of them at once.
+        """
+        try:
+            more = player_voice.record_next()
+        except Exception as err:
+            log.warning('Could not record a line again: %s', err)
+            more = bool(player_voice.pending)
+        if more:
+            self.after(300, self.record_pending)
+
+    def draw_players(self, players):
+        for widget in self.players_rows.winfo_children():
+            widget.destroy()
+        if not players:
+            ctk.CTkLabel(
+                self.players_rows, text="No players have spoken yet.", anchor="w"
+            ).grid(column=0, row=0, columnspan=3, sticky="w", padx=4)
+            return
+        for row, player in enumerate(players):
+            ctk.CTkLabel(
+                self.players_rows, text=player["name"], anchor="w"
+            ).grid(column=0, row=row, sticky="w", padx=(4, 12), pady=1)
+            switch = ctk.CTkSegmentedButton(
+                self.players_rows, values=["Male", "Female"],
                 command=lambda gender, character_id=player["id"]: self.set_player_gender(character_id, gender),
             )
             if player["gender"] in ("Male", "Female"):
                 switch.set(player["gender"])
             switch.grid(column=1, row=row, sticky="w", pady=1)
             ctk.CTkLabel(
-                self.players_frame, text=player["voice"], anchor="w"
+                self.players_rows, text=player["voice"], anchor="w"
             ).grid(column=2, row=row, sticky="w", padx=12, pady=1)
             mute = ctk.CTkCheckBox(
-                self.players_frame, text="Mute in Local and Broadcast",
+                self.players_rows, text="Mute in Local and Broadcast",
                 command=lambda name=player["name"]: self.toggle_mute(name),
             )
             if player["muted"]:
@@ -705,6 +796,7 @@ class Chatter(ctk.CTkFrame):
             log.warning('Could not change the voice: %s', err)
         self.players_shown = None  # redraw with the new voice
         self.refresh_players_now()
+        self.after(300, self.record_pending)
 
     def refresh_players_now(self):
         hero = models.get_hero()

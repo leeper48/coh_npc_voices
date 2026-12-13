@@ -12,12 +12,15 @@ own count is known.
 import json
 import logging
 import os
+import threading
 import time
 from datetime import datetime
 
 log = logging.getLogger(__name__)
 
 USAGE_FILE = "elevenlabs_usage.json"
+# lines are recorded on more than one thread at a time
+_lock = threading.Lock()
 
 
 def _read():
@@ -30,31 +33,32 @@ def _read():
 
 def record(characters):
     """Add one request of this many characters to today's and this month's count."""
-    try:
-        now = datetime.now()
-        day, month = now.strftime("%Y-%m-%d"), now.strftime("%Y-%m")
-        data = _read()
-        days = data.setdefault("days", {})
-        months = data.setdefault("months", {})
-        for table, key in ((days, day), (months, month)):
-            entry = table.setdefault(key, {"characters": 0, "requests": 0})
-            entry["characters"] += int(characters)
-            entry["requests"] += 1
-        # a couple of months of days is plenty
-        for old in sorted(days)[:-62]:
-            del days[old]
+    with _lock:
+        try:
+            now = datetime.now()
+            day, month = now.strftime("%Y-%m-%d"), now.strftime("%Y-%m")
+            data = _read()
+            days = data.setdefault("days", {})
+            months = data.setdefault("months", {})
+            for table, key in ((days, day), (months, month)):
+                entry = table.setdefault(key, {"characters": 0, "requests": 0})
+                entry["characters"] += int(characters)
+                entry["requests"] += 1
+            # a couple of months of days is plenty
+            for old in sorted(days)[:-62]:
+                del days[old]
 
-        scratch = "%s.%s.tmp" % (USAGE_FILE, os.getpid())
-        with open(scratch, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, indent=1)
-        for _ in range(5):
-            try:
-                os.replace(scratch, USAGE_FILE)
-                break
-            except PermissionError:
-                time.sleep(0.05)  # another process is mid-replace
-    except Exception as err:  # never let bookkeeping stop a line being spoken
-        log.warning("Could not record ElevenLabs usage: %s", err)
+            scratch = "%s.%s.tmp" % (USAGE_FILE, os.getpid())
+            with open(scratch, "w", encoding="utf-8") as handle:
+                json.dump(data, handle, indent=1)
+            for _ in range(5):
+                try:
+                    os.replace(scratch, USAGE_FILE)
+                    break
+                except PermissionError:
+                    time.sleep(0.05)  # another process is mid-replace
+        except Exception as err:  # never let bookkeeping stop a line being spoken
+            log.warning("Could not record ElevenLabs usage: %s", err)
 
 
 def counts():

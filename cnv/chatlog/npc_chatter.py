@@ -12,6 +12,7 @@ import queue
 from better_profanity import profanity
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from rich.console import Console
@@ -62,6 +63,16 @@ else:
 # one before it to finish.  False: speakers are spread over several channels
 # and can talk over each other (system announcements always have their own).
 ONE_VOICE_AT_A_TIME = True
+
+# With ONE_VOICE_AT_A_TIME, how much of a line the next one may talk over:
+# 0.5 lets the next line start once half of the current one has been heard,
+# 0 makes it wait for the end.  Never more than two voices at once.
+LINE_OVERLAP = 0.25
+
+# How many lines are got ready at once.  A new line takes ElevenLabs or
+# OpenAI a second or two to record; with this, the lines behind the one being
+# spoken are recorded meanwhile instead of one after another.
+RECORD_AHEAD = 3
 
 # With ONE_VOICE_AT_A_TIME, how many NPC/player lines may wait their turn.
 # When more pile up the oldest are skipped, so speech doesn't fall far behind
@@ -210,7 +221,30 @@ class TightTTS(threading.Thread):
         return self.channels[channel_index]
 
 
+    # when the line now being spoken may be talked over (see LINE_OVERLAP)
+    overlap_from = 0.0
+
+    def play_overlapping(self, wav_fn, volume):
+        """
+        Start this line once enough of the one before it has been heard,
+        on whichever of the two speech channels is free.
+        """
+        pair = (self.channels[1], self.channels[2])
+        while time.time() < self.overlap_from or all(c.get_busy() for c in pair):
+            pygame.time.wait(50)  # milliseconds
+        channel = pair[0] if not pair[0].get_busy() else pair[1]
+        sound = pygame.mixer.Sound(file=wav_fn)
+        if volume != 1.0:
+            sound.set_volume(max(0.0, min(1.0, volume)))
+        channel.play(sound)
+        self.overlap_from = time.time() + sound.get_length() * (1.0 - LINE_OVERLAP)
+
     def play(self, channel, wav_fn, volume=None):
+        if volume is None:
+            volume = self.line_volume
+        if ONE_VOICE_AT_A_TIME and LINE_OVERLAP > 0 and channel is self.channels[1]:
+            return self.play_overlapping(wav_fn, volume)
+
         # is there an audio already queued?
         if channel.get_queue():
             # we have to wait until a spot is available or we're going to drop audio.
@@ -255,19 +289,20 @@ class TightTTS(threading.Thread):
         ]
 
         pythoncom.CoInitialize()
-        raw_message = None
-        # lines we have taken off speaking_queue but not spoken yet, oldest first
+        # lines we have taken off speaking_queue but not started on, oldest first
         waiting = []
+        # lines being got ready (found on disk, or being recorded on another
+        # thread), oldest first.  They are spoken in this order.
+        ahead = []
+        recorders = ThreadPoolExecutor(max_workers=RECORD_AHEAD, thread_name_prefix="record")
         # words of recently spoken lines -> when, for REPEAT_WINDOW_SECONDS
         recent = {}
         
         while True:
             log.debug('[TightTTS] Top of True')
-            while self.speaking_queue.empty() and not waiting:
+            while self.speaking_queue.empty() and not waiting and not ahead:
                 time.sleep(0.25)
 
-            played = False
-            log.debug('Retrieving queued message')
             while not self.speaking_queue.empty():
                 incoming = self.speaking_queue.get()
                 if is_repeat(recent, incoming):
@@ -275,108 +310,128 @@ class TightTTS(threading.Thread):
                 else:
                     waiting.append(incoming)
 
-            if not waiting:
-                continue
-
             if ONE_VOICE_AT_A_TIME:
                 for skipped in trim_waiting(waiting):
                     log.info('[TightTTS] Too many lines waiting, skipping: %s', skipped)
 
-            raw_message = waiting.pop(0)
+            # start on the next lines while the ones before them are
+            # recorded and spoken
+            while waiting and len(ahead) < RECORD_AHEAD:
+                try:
+                    job = self.get_ready(waiting.pop(0), recorders)
+                except Exception as err:
+                    log.error('[TightTTS] Could not get a line ready: %s', err)
+                    job = None
+                if job:
+                    ahead.append(job)
 
-            log.debug('[TightTTS] TTS Message received: %s', raw_message)
-            # we got a message
+            if not ahead:
+                continue
+
+            job = ahead[0]
+            if job['recording'] is not None and not job['recording'].done():
+                time.sleep(0.05)
+                continue
+
+            ahead.pop(0)
             try:
-                name, message, category_str = raw_message[:3]
-                # an optional fourth item: how loud, where 1.0 is normal
-                self.line_volume = float(raw_message[3]) if len(raw_message) > 3 else 1.0
-            except (ValueError, TypeError):
-                log.warning("[TightTTS] Unexpected queue message: %s", raw_message)
-                continue
-            raw_message = None
+                self.speak(job)
+            except Exception as err:
+                log.error('[TightTTS] Could not speak %s: %s', job, err)
 
-            if category_str not in ["npc", "player", "system"]:
-                log.error("[TightTTS] invalid category: %s", category_str)
-                self.speaking_queue.task_done()
-                continue
+    def find_clip(self, job):
+        """The recording of this line, if there is one."""
+        for rank in ['primary', 'secondary']:
+            cachefile = settings.get_cachefile(job['name'], job['message'], job['category'], rank)
+            wav_fn = str(cachefile + ".wav")
+            if os.path.exists(wav_fn):
+                return wav_fn
+            if os.path.exists(cachefile + ".mp3"):
+                # an older recording kept as an mp3: make the wav from it
+                with AudioFile(cachefile + ".mp3", mode="r") as input:
+                    with AudioFile(
+                        wav_fn,
+                        mode="w",
+                        samplerate=input.samplerate,
+                        num_channels=input.num_channels,
+                    ) as output:
+                        while input.tell() < input.frames:
+                            output.write(input.read(1024))
+                return wav_fn
+        return None
 
-            phrase_id = models.get_or_create_phrase_id(name, category_str, message)
-            message, is_translated = models.get_translated(phrase_id)
-            
-            log.debug('Retrieving get_channel(name=%s, category=%s)', name, category_str)
-            channel = self.get_channel(name=name, category=category_str)
+    def get_ready(self, raw_message, recorders):
+        """
+        Take a line off the queue and start on it: if there is no recording
+        of it yet and its engine allows, start recording it on another
+        thread.  Returns the job for speak(), or None for a line that can't
+        be used.
+        """
+        log.debug('[TightTTS] TTS Message received: %s', raw_message)
+        try:
+            name, message, category_str = raw_message[:3]
+            # an optional fourth item: how loud, where 1.0 is normal
+            volume = float(raw_message[3]) if len(raw_message) > 3 else 1.0
+        except (ValueError, TypeError):
+            log.warning("[TightTTS] Unexpected queue message: %s", raw_message)
+            return None
 
-            if name is None:
-                log.info(f"[TightTTS] Speaking thread received {category_str} {name}:{message}")
+        if category_str not in ["npc", "player", "system"]:
+            log.error("[TightTTS] invalid category: %s", category_str)
+            return None
 
-            for rank in ['primary', 'secondary']:
-                cachefile = settings.get_cachefile(name, message, category_str, rank)
-                wav_fn = str(cachefile + ".wav")
-                # if primary exists, play that.  else secondary.
+        phrase_id = models.get_or_create_phrase_id(name, category_str, message)
+        message, is_translated = models.get_translated(phrase_id)
 
-                # we really want wav_fn to exist, if we can.  Makes this all easier when it exists.
-                if os.path.exists(wav_fn):
-                    # log.info(f'[TightTTS] [{category}][{channel}] Playing wav file {wav_fn}')
-                    self.play(channel=channel, wav_fn=wav_fn)
-                    played = True
-                    break
-                else:
-                    # uh oh, maybe the mp3 version of this file exists?
-                    if os.path.exists(cachefile + ".mp3"):
-                        log.debug(f"[TightTTS] (tighttts) Cache HIT: {cachefile}")
-                        # requires pydub?
-                        # what the hell are we doing? it sure as fuck looks like we're
-                        # copying "cachefile" to "cachefile.wav".. fuck that noise, it's a damn mp3.
-                        # we're converting an mp3 into a wav file.  that is what this noise is.
-                        with AudioFile(cachefile + ".mp3", mode="r") as input:
-                            with AudioFile(
-                                wav_fn,
-                                mode="w",
-                                samplerate=input.samplerate,
-                                num_channels=input.num_channels,
-                            ) as output:
-                                while input.tell() < input.frames:
-                                    output.write(input.read(1024))                       
-                        
-                        log.debug(f'[TightTTS] [{category_str}][{channel}] Playing wav file {wav_fn}')
-                        self.play(channel=channel, wav_fn=wav_fn)
-                        played = True
-                        break
+        if name is None:
+            log.info(f"[TightTTS] Speaking thread received {category_str} {name}:{message}")
 
-            # building session out here instead of inside get_character
-            # keeps character alive and properly tied to the database as we
-            # pass it into update_character_last_spoke and voice_builder.
-            if not played:
+        job = {
+            'name': name, 'message': message, 'category': category_str,
+            'volume': volume, 'recording': None,
+        }
+        if self.find_clip(job) is None:
+            try:
                 with models.db() as session:
                     character = models.Character.get(name, category_str, session)
+                    record = voice_builder.prepare(character, message, session)
+                if record is not None:
+                    job['recording'] = recorders.submit(record)
+            except Exception as err:
+                # speak() will make it the ordinary way
+                log.warning('[TightTTS] Could not start recording "%s": %s', message, err)
+        return job
 
-                    models.update_character_last_spoke(character.id, session)
+    def speak(self, job):
+        """Play this line, recording it first if that hasn't been done."""
+        name, message, category_str = job['name'], job['message'], job['category']
+        self.line_volume = job['volume']
+        channel = self.get_channel(name=name, category=category_str)
 
-                    # it isn't very well named, but this will speak "message" as
-                    # character and cache a copy into cachefile.
-                    try:
-                        voice_builder.create(character, message, session)
-                    
-                        for rank in ['primary', 'secondary']:
-                            try:
-                                cachefile = settings.get_cachefile(name, message, category_str, rank)
-                                wav_fn = str(cachefile + ".wav")
-                            
-                            except (engines.elevenlabs.InvalidVoiceException):
-                                log.error(f"Invalid voice for ElevenLabs: {name}")
-                                continue
+        recording = job['recording']
+        if recording is not None and recording.exception() is not None:
+            log.warning(
+                '[TightTTS] Recording "%s" on the side failed (%r), making it again here',
+                message, recording.exception()
+            )
 
-                            except Exception as err:
-                                log.error(f"Error occurred generating audio: {err}")
-                                raise
+        wav_fn = self.find_clip(job)
+        if wav_fn is None or recording is not None:
+            # a new line.  Building session out here keeps character alive
+            # and tied to the database for the calls below.
+            with models.db() as session:
+                character = models.Character.get(name, category_str, session)
+                models.update_character_last_spoke(character.id, session)
+                if wav_fn is None:
+                    # speaks "message" as character into the clip library,
+                    # with the second engine if the first one fails
+                    voice_builder.create(character, message, session)
+            wav_fn = self.find_clip(job)
 
-                            if os.path.exists(wav_fn):
-                                self.play(channel=channel, wav_fn=wav_fn)
-                                played = True
-                                break
-
-                    except Exception as err:
-                        raise
+        if wav_fn:
+            self.play(channel=channel, wav_fn=wav_fn)
+        else:
+            log.warning('[TightTTS] No audio could be made for %s: %s', name, message)
 
 
 def plainstring(dialog):
@@ -656,6 +711,34 @@ class LogStream:
         self.logfile = filename
         return os.path.join(self.logdir, filename)
 
+    # how many log files before the newest are looked through for a login
+    LOGIN_FILES_BACK = 2
+
+    @staticmethod
+    def last_login_in(filename):
+        """
+        The most recent login in this log file as (character name, is a
+        hero), or None when there isn't one.
+        """
+        found = None
+        try:
+            with open(filename, 'r', encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    try:
+                        datestr, timestr, line_string = line.split(None, 2)
+                    except ValueError:
+                        continue
+                    lstring = line_string.split()
+                    if lstring[0:5] == ["Welcome", "to", "City", "of", "Heroes,"]:
+                        # Welcome to City of Heroes, <HERO NAME>!
+                        found = (" ".join(lstring[5:]).strip("!"), True)
+                    elif lstring[0:5] == ["Now", "entering", "the", "Rogue", "Isles,"]:
+                        # 2024-04-17 17:10:27 Now entering the Rogue Isles, Kim Chee!
+                        found = (" ".join(lstring[5:]).strip("!"), False)
+        except OSError as err:
+            log.warning('Could not read %s: %s', filename, err)
+        return found if found and found[0] else None
+
     def find_character_login(self):
         """0
         Skim through and see if can find the beginning of the current characters
@@ -669,30 +752,22 @@ class LogStream:
         #    "r",
         #    encoding="utf-8",
         #)
-        with open(self.open_latest_log(), 'r', encoding="utf-8") as handle:
-            log.info('Searching for welcome message')
-            for line in handle:
-                try:
-                    datestr, timestr, line_string = line.split(None, 2)
-                except ValueError:
-                    continue
-
-                lstring = line_string.split()
-                
-                if lstring[0] == "Welcome":
-                    # Welcome to City of Heroes, <HERO NAME>
-                    self.is_hero = True
-                    hero_name = " ".join(lstring[5:]).strip("!")
-                    # we want to notify upstream UI about this.
-                elif lstring[0:5] == ["Now", "entering", "the", "Rogue", "Isles,"]:
-                    # 2024-04-17 17:10:27 Now entering the Rogue Isles, Kim Chee!
-                    self.is_hero = False
-                    hero_name = " ".join(lstring[5:]).strip("!")
-                
-                if hero_name:
-                    break
-                else:
-                    log.debug(lstring)
+        latest = self.open_latest_log()
+        log.info('Searching for welcome message')
+        # The game starts a new log file at midnight, and that file has no
+        # login in it if you were already playing.  So when the newest file
+        # doesn't say who you are, the ones before it are asked, newest first.
+        earlier = sorted(
+            (f for f in glob.glob(os.path.join(self.logdir, "*.txt")) if f != latest),
+            key=os.path.getctime, reverse=True
+        )
+        for filename in [latest] + earlier[:self.LOGIN_FILES_BACK]:
+            found = self.last_login_in(filename)
+            if found:
+                hero_name, self.is_hero = found
+                if filename != latest:
+                    log.info('Login found in an earlier log: %s', os.path.basename(filename))
+                break
 
         log.debug("hero_name: %s", hero_name)
         if hero_name:
@@ -794,6 +869,13 @@ class LogStream:
                     with open("gamerspeak.json", "w", encoding="utf-8") as f:
                         json.dump(self.replacements, f, indent=4)
 
+                # team-advert shorthand; an entry in gamerspeak.json wins
+                self.replacements = dict(
+                    settings.CHAT_EXPANSIONS,
+                    **{key.lower(): value for key, value in self.replacements.items()}
+                )
+
+            dialog = settings.expand_chat_patterns(dialog)
             pattern = re.compile(r'\b(' + '|'.join(self.replacements.keys()) + r')\b', re.IGNORECASE)
             match = pattern.search(dialog)
             while match:
@@ -974,6 +1056,15 @@ class LogStream:
             speaker, dialog = parser(lstring)
             if dialog:
                 dialog = self.gamerspeak_expansion(dialog)
+            if (
+                dialog and channel in settings.SENTENCE_ONLY_CHANNELS
+                and not settings.looks_like_sentence(dialog)
+            ):
+                # judged after shorthand is spelled out: "DFB LF4M" has
+                # become "Death From Below looking for 4 more" by now
+                log.info('Nothing to say in it, not speaking: [%s] %s: %s', channel, speaker, dialog)
+                return
+            if dialog:
                 dialog = self.profanity_filter(dialog)
                 console.log(f"\\[{channel}] {speaker}: " + colorstring(dialog))
             else:

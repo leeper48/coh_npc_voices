@@ -4,6 +4,7 @@ import re
 
 import pyfiglet
 from sqlalchemy import select
+import voicebox
 from voicebox.sinks import Distributor, WaveFile
 
 import cnv.database.models as models
@@ -23,6 +24,50 @@ PLAYER_CATEGORY = models.category_str2int("player")
 # ENGINE_OVERRIDE has been triggered and we keep smacking elevenlabs even though we've run out of credits.
 
 ENGINE_OVERRIDE = {}
+
+
+# Engines that fetch speech over the network.  A line takes them a second or
+# two, and the waiting can be done on another thread while earlier lines play.
+BACKGROUND_ENGINES = ("Eleven Labs", "OpenAI")
+
+
+def prepare(character, message, session):
+    """
+    Get everything ready to record this line with the character's own engine,
+    and return a function that does the recording (into the same file
+    create() would make).  That function touches nothing but the engine's
+    service and the file, so it can run on another thread.
+
+    Returns None when the line has to be made with create() instead: an
+    engine that isn't in BACKGROUND_ENGINES, or one that has been given up on
+    for this session.
+    """
+    if character.engine not in BACKGROUND_ENGINES or ENGINE_OVERRIDE.get(character.engine, False):
+        return None
+
+    effect_list = []
+    for effect in session.scalars(
+        select(models.Effects).where(models.Effects.character_id == character.id)
+    ).all():
+        effect_instance = effect_registry.get_effect(effect.effect_name)(None)
+        effect_instance.effect_id.set(effect.id)
+        effect_instance.load()
+        effect_list.append(effect_instance.get_effect())
+
+    cachefile = settings.get_cachefile(character.name, message, character.cat_str(), 'primary')
+    os.makedirs(os.path.dirname(cachefile), exist_ok=True)
+
+    engine = engine_registry.get_engine(character.engine)
+    box = voicebox.SimpleVoicebox(
+        tts=engine(None, 'primary', character.name, character.category).get_tts(),
+        effects=effect_list,
+        sink=Distributor([WaveFile(cachefile + '.wav')]),
+    )
+
+    def record():
+        box.say(message)
+
+    return record
 
 
 def create(character, message, session):

@@ -1,6 +1,6 @@
 """
-The players Sidekick most recently made a voice line for, and switching one
-of them between a male and a female voice.
+The players and NPCs Sidekick most recently made a voice line for, and
+switching one of them between a male and a female voice.
 
 Sidekick can't know whether a player's character is a man or a woman, so a new
 player gets a voice of either at random.  This is the quick way to put a wrong
@@ -20,6 +20,7 @@ import cnv.lib.settings as settings
 log = logging.getLogger(__name__)
 
 PLAYER = models.category_str2int("player")
+NPC = models.category_str2int("npc")
 
 
 def _voices(engine_name):
@@ -70,11 +71,39 @@ def recent_players(limit=5, exclude=None):
     return recent + [row for row in out[limit:] if row["muted"]]
 
 
+def recent_npcs(limit=5):
+    """
+    The last NPCs a line was generated for, newest first, as a list of
+    {'id', 'name', 'voice', 'gender'}.  The zone event narrator isn't one of
+    them: its voice is picked for the part.
+    """
+    out = []
+    with models.db() as session:
+        npcs = session.scalars(
+            select(models.Character)
+            .where(models.Character.category == NPC, models.Character.last_spoke.is_not(None))
+            .order_by(models.Character.last_spoke.desc())
+            .limit(limit + len(settings.NARRATOR_DIRECTIONS))
+        ).all()
+        for npc in npcs:
+            if npc.name in settings.NARRATOR_DIRECTIONS or len(out) >= limit:
+                continue
+            voice = models.get_engine_config(npc.id, "primary").get("voice_name") or ""
+            gender = ""
+            for row in _voices(npc.engine):
+                if row["voice_name"] == voice:
+                    gender = (row.get("gender") or "").title()
+                    break
+            out.append({"id": npc.id, "name": npc.name, "voice": voice, "gender": gender})
+    return out
+
+
 def set_gender(character_id, gender):
     """
-    Give this player a voice of the other kind, picked at random, and set
-    their recorded lines aside so they are spoken again with it.  Returns the
-    new voice name, or None when the engine has no voice of that gender.
+    Give this player or NPC a voice of the other kind, picked at random, and
+    set their recorded lines aside so they are spoken again with it.  For an
+    NPC the choice also goes into npc_voice_genders.csv.  Returns the new
+    voice name, or None when the engine has no voice of that gender.
     """
     with models.db() as session:
         player = session.scalars(
@@ -83,6 +112,12 @@ def set_gender(character_id, gender):
         if player is None:
             return None
         name, engine_name = player.name, player.engine
+        category = models.category_int2str(player.category)
+        group_name = player.group_name
+
+    if category == "npc":
+        # on record, whatever happens to the voice below
+        settings.set_gender_override(name, gender, group_name)
 
     config = models.get_engine_config(character_id, "primary")
     choices = [
@@ -100,15 +135,84 @@ def set_gender(character_id, gender):
 
     # their old lines are in the old voice
     _, clean = settings.clean_customer_name(name)
-    folder = os.path.join(settings.clip_library_dir(), "player", clean)
+    folder = os.path.join(settings.clip_library_dir(), category, clean)
     if os.path.isdir(folder) and glob.glob(os.path.join(folder, "*")):
-        aside = os.path.join(settings.clip_library_dir(), "_before_voice_change", "player", clean)
+        aside = os.path.join(settings.clip_library_dir(), "_before_voice_change", category, clean)
         os.makedirs(os.path.dirname(aside), exist_ok=True)
         shutil.rmtree(aside, ignore_errors=True)
         try:
             shutil.move(folder, aside)
         except OSError as err:
             log.warning("Could not set aside the old clips of %s: %s", name, err)
+        else:
+            # say those lines again in the new voice now, not the next time
+            # they come up.  The window does them one at a time (see
+            # record_next): an engine can only be used from the window's
+            # own thread.
+            pending.extend(lines_to_record(character_id, aside))
 
     log.info('%s now speaks with the %s voice "%s"', name, gender, voice)
     return voice
+
+
+# lines waiting to be recorded again after a change of voice, oldest first:
+# (character id, the line)
+pending = []
+
+
+def lines_to_record(character_id, aside):
+    """
+    This character's lines that have a recording in the folder "aside"
+    (where set_gender put the old ones), as [(character id, line), ...].
+    """
+    had = {os.path.splitext(fn)[0] for fn in os.listdir(aside)} if os.path.isdir(aside) else set()
+    out = []
+    with models.db() as session:
+        character = session.scalars(
+            select(models.Character).where(models.Character.id == character_id)
+        ).first()
+        if character is None:
+            return out
+        phrases = session.scalars(
+            select(models.Phrases).where(models.Phrases.character_id == character_id)
+        ).all()
+        for phrase in phrases:
+            message, _ = models.get_translated(phrase.id)
+            if message and any(
+                settings.cache_filename(character.name, message, rank) in had
+                for rank in ("primary", "secondary")
+            ):
+                out.append((character_id, message))
+    return out
+
+
+def record_line(character_id, message):
+    """Record one line in the voice this character has now.  Nothing is played."""
+    # here, not at the top: voice_builder brings in the engines
+    from cnv.voices import voice_builder
+
+    with models.db() as session:
+        character = session.scalars(
+            select(models.Character).where(models.Character.id == character_id)
+        ).first()
+        if character is None:
+            return False
+        try:
+            voice_builder.create(character, message, session)
+        except Exception as err:
+            log.warning('Could not record "%s" again for %s: %s', message, character.name, err)
+            return False
+        log.info('Recorded "%s" again for %s', message, character.name)
+    return True
+
+
+def record_next():
+    """Record the next waiting line, if any.  Returns True while more wait."""
+    if pending:
+        record_line(*pending.pop(0))
+    return bool(pending)
+
+
+def record_again(character_id, aside):
+    """Record all of them now; returns how many.  For scripts, not the window."""
+    return sum(record_line(*job) for job in lines_to_record(character_id, aside))

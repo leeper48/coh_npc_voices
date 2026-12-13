@@ -287,6 +287,29 @@ class Character(Base):
                 )
             ).all()            
 
+            if not engine_config_meta:
+                # An engine's settings are only written down the first time
+                # it is used, so the first character of an engine new to
+                # this PC got none.  Write them down now.
+                try:
+                    engine_cls = registry.get_engine(
+                        primary_engine_name if rank == "primary" else secondary_engine_name
+                    )
+                    for cosmetic, key, varfunc, default, cfg, fn in engine_cls.config:
+                        session.add(EngineConfigMeta(
+                            engine_key=engine_key, cosmetic=cosmetic, key=key,
+                            varfunc=varfunc, default=default, cfgdict=cfg,
+                            gatherfunc=fn
+                        ))
+                    session.commit()
+                    engine_config_meta = session.scalars(
+                        select(EngineConfigMeta).where(
+                            EngineConfigMeta.engine_key==engine_key
+                        )
+                    ).all()
+                except Exception as err:
+                    log.warning(f'Could not set up the {engine_key} settings: {err}')
+
             log.debug(f'|-  The configuration fields relevant to the {engine_key} TTS Engine are:')
             # loop through the availabe configuration settings
             for config_meta in engine_config_meta:
