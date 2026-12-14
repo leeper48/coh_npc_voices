@@ -366,6 +366,11 @@ class Character(Base):
                                 diskcache(f"{engine_key}_{config_meta.key}")
                             )
 
+                    if all_values and engine_key == 'elevenlabs' and config_meta.key == 'voice_name':
+                        # library voices used without adding them to the account
+                        known = {v.get('voice_name') for v in all_values}
+                        all_values += [v for v in settings.library_voices() if v['voice_name'] not in known]
+
                     if all_values:
                         # it's a dict, key is a voice_name
                         language_code_regex = settings.get_language_code_regex()
@@ -392,12 +397,17 @@ class Character(Base):
                             all_values = pre_gender_filter
 
                         # some groups pick from their own short list of voices
-                        pool = settings.group_voices(data_group_name or group_name) if config_meta.key == 'voice_name' else None
+                        pool = settings.group_voices(data_group_name or group_name, name) if config_meta.key == 'voice_name' else None
                         if pool:
                             pooled = [v for v in all_values
                                       if any(str(v.get('voice_name', '')).startswith(p) for p in pool)]
                             if pooled:
                                 all_values = pooled
+                        if config_meta.key == 'voice_name' and not (pool and pooled):
+                            # library voices are only for the groups and
+                            # names that ask for them
+                            library = {v['voice_name'] for v in settings.library_voices()}
+                            all_values = [v for v in all_values if v.get('voice_name') not in library] or all_values
 
                         # does the preset have any more guidance?
                         # use the preset if there is one.  Otherwise

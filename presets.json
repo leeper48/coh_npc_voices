@@ -255,5 +255,28 @@
                 "remove_dc_offset": true
             }
         ]
+    },
+    "Beast": {
+        "Effects": [
+            {
+                "name": "PitchShift",
+                "semitones": "-4.5"
+            },
+            {
+                "name": "Distortion",
+                "drive_db": "14.0"
+            },
+            {
+                "name": "LadderFilter",
+                "mode": "LPF12 low-pass 12dB filter",
+                "cutoff_hz": "3200.0",
+                "resonance": "0.3",
+                "drive": "1.5"
+            },
+            {
+                "name": "Match Level",
+                "offset_db": "0.0"
+            }
+        ]
     }
 }

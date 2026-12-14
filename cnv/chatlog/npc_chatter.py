@@ -1017,6 +1017,42 @@ class LogStream:
         self.logfile = filename
         return os.path.join(self.logdir, filename)
 
+    # Where reading the chat log got to, so a restart picks up what was said
+    # while Sidekick was stopped.  Only after a stop this short: after a
+    # longer one it starts at the end, as it always did.
+    POSITION_FILE = "chatlog_position.json"
+    RESUME_WITHIN_SECONDS = 180
+
+    def resume_position(self, logfile):
+        """Where to start reading logfile after a short stop, or None."""
+        try:
+            with open(self.POSITION_FILE, encoding="utf-8") as handle:
+                saved = json.load(handle)
+            if os.path.normcase(saved.get("file", "")) != os.path.normcase(logfile):
+                return None
+            if time.time() - float(saved.get("time", 0)) > self.RESUME_WITHIN_SECONDS:
+                return None
+            position = int(saved["position"])
+            return position if 0 <= position <= os.path.getsize(logfile) else None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def save_position(self, handle):
+        """Note how far handle has been read: when it moves on, and every 10 s."""
+        now = time.time()
+        try:
+            position = handle.tell()
+            if (position == getattr(self, "_position_saved", None)
+                    and now - getattr(self, "_position_saved_at", 0.0) < 10.0):
+                return
+            self._position_saved, self._position_saved_at = position, now
+            scratch = self.POSITION_FILE + ".tmp"
+            with open(scratch, "w", encoding="utf-8") as out:
+                json.dump({"file": handle.name, "position": position, "time": now}, out)
+            os.replace(scratch, self.POSITION_FILE)
+        except (OSError, ValueError) as err:
+            log.debug('Could not save the chat log position: %s', err)
+
     # how many log files before the newest are looked through for a login
     LOGIN_FILES_BACK = 2
 
@@ -1758,13 +1794,24 @@ Ten missions, ends in fight against AV Vandal'''
 
         self.first_tail = True
 
+        catch_up_until = None
         activity_count = 0
         with open(self.open_latest_log(), encoding="utf-8") as handle:
             while True:
                 if self.first_tail:
-                    log.info('Seeking to EOF')
-                    handle.seek(0, io.SEEK_END)
                     self.first_tail = False
+                    position = self.resume_position(handle.name)
+                    if position is not None:
+                        # back after a short stop (a restart): what was
+                        # said meanwhile is still spoken, the rest skipped
+                        handle.seek(position)
+                        catch_up_until = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        log.info('Catching up on chat from before %s', catch_up_until)
+                    else:
+                        log.info('Seeking to EOF')
+                        handle.seek(0, io.SEEK_END)
+                else:
+                    self.save_position(handle)
 
                 if activity_count > 50:
                     log.debug('primary log evaluation loop')
@@ -1785,6 +1832,14 @@ Ten missions, ends in fight against AV Vandal'''
                             line_string = line_string.strip()
                         except ValueError:
                             continue
+
+                        if catch_up_until is not None:
+                            if f"{datestr} {timestr}" > catch_up_until:
+                                catch_up_until = None  # caught up
+                            elif not line_string.startswith("["):
+                                # from while we were stopped: only what was
+                                # said, not fights and buffs gone by
+                                continue
 
                         # log.info('line_string: %s', line_string)
                         try:

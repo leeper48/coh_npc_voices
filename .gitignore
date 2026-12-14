@@ -196,3 +196,5 @@ gamerspeak.json
 sync_state.json
 voices.db.incoming
 npc_groups_learned.json
+chatlog_position.json
+chatlog_position.json.tmp

@@ -166,6 +166,8 @@ def redo_from_dry(character, message, session):
         effect_instance.effect_id.set(effect.id)
         effect_instance.load()
         effect_list.append(effect_instance.get_effect())
+    # the character's first clip: its folder isn't there yet
+    os.makedirs(os.path.dirname(cachefile), exist_ok=True)
     write_audio_to_wav(try_effects(dry, effect_list, message, character.name), cachefile + '.wav')
     return True
 

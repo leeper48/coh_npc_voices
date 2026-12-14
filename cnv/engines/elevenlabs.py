@@ -261,7 +261,14 @@ class ElevenLabs(TTSEngine):
        
             # log.info(all_voices)
             models.diskcache(f'{self.key}_voice_name', all_voices)
-        
+
+        # library voices used without adding them to the account
+        known = {voice['voice_name'] for voice in all_voices}
+        missing = [v for v in settings.library_voices() if v['voice_name'] not in known]
+        if missing:
+            all_voices = list(all_voices) + missing
+            models.diskcache(f'{self.key}_voice_name', all_voices)
+
         return all_voices
 
     def get_tts(self):
@@ -310,7 +317,7 @@ class ElevenLabs(TTSEngine):
         # ones would read it out loud.
         accent_tag = ""
         if self.category in (1, "npc") and model.startswith(("eleven_v3", "eleven_v4")):
-            accent_tag = settings.get_accent_tag(self.name)
+            accent_tag = settings.get_accent_tag(self.name, voice_name=voice_name)
         
         # log.info(f'Creating ttsElevenLab(<api_key>, voice={voice_name}, model={model})')
         return ttsElevenLabs(
@@ -343,6 +350,9 @@ class ttsElevenLabs(voicebox.tts.TTS):
     def voice_name_to_id(self, voice_name):
         voice_name = voice_name.strip()
         for voice in models.diskcache('elevenlabs_voice_name'):
+            if voice['voice_name'] == voice_name:
+                return voice['id']
+        for voice in settings.library_voices():
             if voice['voice_name'] == voice_name:
                 return voice['id']
 

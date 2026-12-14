@@ -261,7 +261,30 @@ class ttsOpenAI(voicebox.tts.TTS):
             log.error(f"OpenAI TTS Error converting samples to .wav: {e}")
             raise
 
-        return v
+        return level_audio(v)
+
+
+# OpenAI's voices come out at very different levels ("sage" about 16 dB
+# quieter than "nova"), so every clip is brought to this loudness (as
+# matchlevel.loudness_db measures it): the middle of the player clips.
+TARGET_LOUDNESS_DB = -20.0
+
+
+def level_audio(audio):
+    """The audio at TARGET_LOUDNESS_DB, never past full scale."""
+    try:
+        from cnv.effects.matchlevel import loudness_db
+        signal = np.asarray(audio.signal, dtype=np.float32)
+        if not len(signal):
+            return audio
+        signal = signal * 10 ** ((TARGET_LOUDNESS_DB - loudness_db(signal)) / 20)
+        peak = float(np.max(np.abs(signal)))
+        if peak > 0.99:
+            signal = signal * (0.99 / peak)
+        return audio.copy(signal=signal)
+    except Exception as e:
+        log.warning(f"Could not level the OpenAI clip: {e}")
+        return audio
 
 # add this class to the the registry of engines
 registry.add_engine(MyOpenAI)

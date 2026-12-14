@@ -273,6 +273,7 @@ def looks_like_sentence(text):
 # everyday ones in gamerspeak.json (an entry there wins over one here).
 CHAT_EXPANSIONS = {
     "dfb": "Death From Below",
+    "dib": "Drowning in Blood",
     "tf": "task force",
     "tfs": "task forces",
     "sf": "strike force",
@@ -616,6 +617,8 @@ NPC_GROUP_EXTRAS = {
     "Tactician": "Nemesis",
     "Dragoon Surgeon": "Nemesis",
     "General Field Marshal": "Nemesis",
+    # the townsfolk of Cimerora, in ancient Rome: friendly Romans
+    "Cimeroran": "Romans_Good",
 }
 
 
@@ -885,7 +888,7 @@ _demon_overrides = {}
 _accent_overrides = {}
 _rikti_overrides = {}
 _enemy_overrides = {}
-_kind_overrides = {"Ghost": {}, "Zombie": {}}
+_kind_overrides = {"Ghost": {}, "Zombie": {}, "Beast": {}}
 # every name in the spreadsheet as it is written there, by its lower case
 _override_spelling = {}
 
@@ -1033,7 +1036,7 @@ ROBOT_NAME_PATTERN = re.compile(
     r"(\bbots?\b|\w*(?:hover|arachno|robo|nano|war|battle|jump)bots?\b|\brobots?\b|\bdroids?\b|\bdrones?\b|\bmechs?\b|\bmek\b"
     r"|\bjaeger\b|\bwar ?hulk\b|\bautomatons?\b|\bandroids?\b|\bturrets?\b"
     r"|\bclockwork\b|\bclass titan\b|\bkronos\b|\bbattle orb\b"
-    r"|\boscillator\b|\bzenith\b|\bfake nemesis\b|\bcataphract\b"
+    r"|\boscillator\b|\bzenith\b|\bfake nemesis\b|\bcataphract\b|\bsteel valkyries?\b"
     r"|\b\d*[A9]CU\b|\bcolossus\b"
     r"|\bcrey (?:\w+ )*tanks?\b)", re.I
 )
@@ -1121,10 +1124,69 @@ ACCENT_GROUPS = (
 GROUP_VOICES = (
     # deep, older voices that carry an ancient, ominous accent
     (re.compile(r"^banished ?pantheon", re.I), ("Brian", "Bill", "Adam", "Sarah", "Lily")),
+    # voices with a native Asian accent (LIBRARY_VOICES), for variety
+    (re.compile(r"^tsoo", re.I), ("Oolong - ", "Taro - ", "Kei - ", "Peter- ")),
+    # native German accents (LIBRARY_VOICES); full names, as the account has
+    # another "George"
+    (re.compile(r"^(5th ?column|council|nemesis)", re.I), (
+        "Klaus - English with German accent", "Otto - German Accent",
+        "Ralf Eisend - Deep and Gravely", "George - Seasoned, Calm & Resonant",
+        "Petra - Expressive, Rich and Dramatic",
+    )),
 )
 
 
-def group_voices(group_name):
+# NPCs whose name says which voice suits them, before their group's list:
+# (pattern on the name, voice names as in GROUP_VOICES).
+NAME_VOICES = (
+    # the Carnival's Strongmen: hoarse, deep, with a native French accent
+    (re.compile(r"\bstrongm[ae]n\b", re.I), ("LaRauque",)),
+)
+
+# Voices from ElevenLabs' voice library that are used without being added to
+# the account: (voice name, voice id, gender).  They are offered with the
+# account's own voices.
+LIBRARY_VOICES = (
+    ("LaRauque - Hoarse, Deep, and Dramatic", "LifjXiNLcYfyYJD8PCDT", "Male"),
+    ("Oolong - Chinese Accented English", "Qc0X0JnOfc5XzetLVusF", "Male"),
+    ("Taro - Upbeat, Youthful and Friendly", "UznIBkKIQe3ZG2tGydre", "Male"),
+    ("Kei - Calm, Raspy and Youthful", "qjx83Y0UcERgVPICvVpl", "Male"),
+    ("Peter- Deep, Steady and Natural", "Gwf9mOMZG8bkPbhsbOVc", "Male"),
+    ("Klaus - English with German accent", "Jvf6TAXwMUVTSR20U0f9", "Male"),
+    ("Otto - German Accent", "vIERrrzU4FdRcAQVRMYE", "Male"),
+    ("Ralf Eisend - Deep and Gravely", "A9evEp8yGjv4c3WsIKuY", "Male"),
+    ("George - Seasoned, Calm & Resonant", "oylComjHJMHCmqidJk2u", "Male"),
+    ("Petra - Expressive, Rich and Dramatic", "ztyYYqlYMny7nllhThgo", "Female"),
+)
+
+# Voices whose own accent differs from their group's: an NPC with an accent
+# is asked for this one instead when it has this voice (the start of its
+# name).  The Tsoo are asked for Japanese, but Oolong's accent is Chinese.
+VOICE_ACCENTS = (
+    ("Oolong - ", "Chinese"),
+)
+
+
+def voice_accent(voice_name, accent):
+    """The accent to ask an NPC with this voice for, from its usual one."""
+    if not accent:
+        return accent
+    for start, own in VOICE_ACCENTS:
+        if (voice_name or "").startswith(start):
+            return own
+    return accent
+
+
+def library_voices():
+    """LIBRARY_VOICES as entries of the ElevenLabs voice list."""
+    return [{"id": voice_id, "voice_name": name, "gender": gender}
+            for name, voice_id, gender in LIBRARY_VOICES]
+
+
+def group_voices(group_name, character_name=None):
+    for pattern, voices in NAME_VOICES:
+        if character_name and pattern.search(character_name):
+            return voices
     for pattern, voices in GROUP_VOICES:
         if pattern.search(group_name or ""):
             return voices
@@ -1296,11 +1358,11 @@ NARRATOR_DIRECTIONS = {
 }
 
 
-def get_accent_tag(character_name, group_name=None):
+def get_accent_tag(character_name, group_name=None, voice_name=None):
     """The directions put in front of an NPC's line: accent, then delivery."""
     if character_name in NARRATOR_DIRECTIONS:
         return NARRATOR_DIRECTIONS[character_name]
-    accent = get_accent(character_name, group_name)
+    accent = voice_accent(voice_name, get_accent(character_name, group_name))
     delivery = ENEMY_DELIVERY_TAG if is_enemy(character_name, group_name) else NPC_DELIVERY_TAG
     return accent_direction(accent) + delivery
 
@@ -1385,6 +1447,12 @@ KIND_RULES = {
             r"\b(zombies?|'zoombie'|cadavers?|abominations?|eidolons?|husks?|corpses?|reanimated"
             r"|undead|mummy|mummified|ghouls?|ghoulish|lich|shambler|shambling)\b", re.I),
         "not": re.compile(r"\bbomb\b|\bchamber\b|lichen", re.I),
+    },
+    # the Council's and 5th Column's wolf-men, and any werewolf: monstrous
+    "Beast": {
+        "groups": re.compile(r"^werewolves", re.I),
+        "names": re.compile(r"\b(nightwol(f|ves)|darkwol(f|ves)|warwol(f|ves)|werewol(f|ves)|lycanthropes?)\b", re.I),
+        "not": re.compile(r"\bwolf spider\b", re.I),
     },
 }
 
