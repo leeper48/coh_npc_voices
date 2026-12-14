@@ -255,7 +255,7 @@ DEFAULT_PATTERNS =  [
             }, {
                 "regex": "received .* \\(Recipe\\).*",
                 "example": "You received Cacophony: Confuse/Range (Recipe).",
-                "toggle": "Speak Merits",
+                "toggle": "Speak Recipes",
                 "channel": "system",
                 "enabled": True
             }

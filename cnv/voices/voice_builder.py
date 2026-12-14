@@ -65,6 +65,87 @@ class FadeOut(voicebox.effects.Effect):
         return audio.copy(signal=signal * gain)
 
 
+# Every new recording is also kept as it came from the voice service, before
+# any effect, in clip_lib/_dry: the Effects tab's Play button tries the
+# effects on it without paying for a new recording.
+DRY_FOLDER = "_dry"
+
+
+def dry_path(cachefile):
+    """Where the clean copy of the clip cachefile (no extension) is kept."""
+    library = settings.clip_library_dir()
+    return os.path.join(library, DRY_FOLDER, os.path.relpath(cachefile, library)) + ".wav"
+
+
+class KeepDry(voicebox.effects.Effect):
+    """First in line: saves the audio as it is, and passes it on unchanged."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def apply(self, audio):
+        try:
+            from voicebox.sinks.wavefile import write_audio_to_wav
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            write_audio_to_wav(audio, self.path)
+        except Exception as err:
+            log.warning('Could not keep a clean copy of %s: %s', self.path, err)
+        return audio
+
+
+def newest_dry(category_str, name):
+    """The newest clean copy kept for this character, as a path, or None."""
+    import glob
+    _, clean = settings.clean_customer_name(name)
+    found = glob.glob(os.path.join(settings.clip_library_dir(), DRY_FOLDER, category_str, clean, "*.wav"))
+    return max(found, key=os.path.getmtime) if found else None
+
+
+def try_effects(dry_wav, effects, message=None):
+    """
+    The clean copy dry_wav of the line message with these voicebox effects on
+    it (and the death-call fade if it is one), as a voicebox Audio.  Nothing
+    is recorded.
+    """
+    import wave
+    import numpy as np
+    with wave.open(dry_wav) as handle:
+        rate, width, channels = handle.getframerate(), handle.getsampwidth(), handle.getnchannels()
+        raw = handle.readframes(handle.getnframes())
+    kinds = {1: (np.uint8, 128.0, 128.0), 2: (np.int16, 0.0, 32768.0), 4: (np.int32, 0.0, 2147483648.0)}
+    kind, middle, scale = kinds[width]
+    signal = (np.frombuffer(raw, dtype=kind).astype(np.float32) - middle) / scale
+    if channels > 1:
+        signal = signal.reshape(-1, channels).mean(axis=1)
+    audio = voicebox.audio.Audio(signal=signal, sample_rate=rate)
+    for effect in list(effects) + line_effects(message or ""):
+        audio = effect.apply(audio)
+    return audio
+
+
+def redo_from_dry(character, message, session):
+    """
+    Make this line's clip again from its clean copy with the character's
+    effects as they are now: no new recording, no credits.  Returns False
+    when there is no clean copy.
+    """
+    from voicebox.sinks.wavefile import write_audio_to_wav
+    cachefile = settings.get_cachefile(character.name, message, character.cat_str(), 'primary')
+    dry = dry_path(cachefile)
+    if not os.path.exists(dry):
+        return False
+    effect_list = speed_effects(character)
+    for effect in session.scalars(
+        select(models.Effects).where(models.Effects.character_id == character.id)
+    ).all():
+        effect_instance = effect_registry.get_effect(effect.effect_name)(None)
+        effect_instance.effect_id.set(effect.id)
+        effect_instance.load()
+        effect_list.append(effect_instance.get_effect())
+    write_audio_to_wav(try_effects(dry, effect_list, message), cachefile + '.wav')
+    return True
+
+
 def line_effects(message):
     """Effects for this line in particular, after the character's own."""
     return [FadeOut()] if settings.is_death_call(message) else []
@@ -103,6 +184,7 @@ def prepare(character, message, session):
 
     cachefile = settings.get_cachefile(character.name, message, character.cat_str(), 'primary')
     os.makedirs(os.path.dirname(cachefile), exist_ok=True)
+    effect_list.insert(0, KeepDry(dry_path(cachefile)))
 
     engine = engine_registry.get_engine(character.engine)
     box = voicebox.SimpleVoicebox(
@@ -208,6 +290,7 @@ def create(character, message, session):
         #     sink = Distributor([
         #         SimpleAudioDevice()
         #     ])
+        effect_list = [KeepDry(dry_path(cachefile))] + effect_list
 
         log.debug(f'Using engine: {character.engine}')
         

@@ -65,21 +65,16 @@ class LScale(ctk.CTkFrame):
         self.columnconfigure(0, minsize=125, uniform="effect")
         self.columnconfigure(1, weight=2, uniform="effect")
         
+        # unnamed: each effect gets variables of its own.  Named ones
+        # ("vocoder_carrier_freq") were shared by every Vocoder in the window,
+        # so making one (to record a line) put the defaults on the sliders on
+        # screen, and they saved them over that character's settings.
         if isinstance(_type, int) or digits==0:
-            parent.tkvars[pname] = tk.IntVar(
-                name=f"{parent.label.lower()}_{pname}",
-                value=default
-            )
+            parent.tkvars[pname] = tk.IntVar(value=default)
         else:
-            parent.tkvars[pname] = tk.DoubleVar(
-                name=f"{parent.label.lower()}_{pname}",
-                value=default
-            )
+            parent.tkvars[pname] = tk.DoubleVar(value=default)
 
-        parent.display_tkvars[pname] = tk.StringVar(
-            name=f"{parent.label.lower()}_{pname}_display",
-            value=str(default)
-        )
+        parent.display_tkvars[pname] = tk.StringVar(value=str(default))
 
         if digits is not None:
             # parent is the frame, digits is a friendly dict it uses to let anyone 
@@ -175,10 +170,7 @@ class LBoolean(ctk.CTkFrame):
         self.columnconfigure(0, minsize=125, uniform="effect")
         self.columnconfigure(1, weight=2, uniform="effect")
 
-        parent.tkvars[pname] = tk.BooleanVar(
-            name=f"{pname}",
-            value=default
-        )
+        parent.tkvars[pname] = tk.BooleanVar(value=default)  # unnamed: see LScale
 
         # label for the setting
         ctk.CTkLabel(
@@ -288,6 +280,14 @@ class EffectParameterEditor(ctk.CTkFrame):
         """
         log.debug(f'reconfig triggered by {varname}/{lindex}/{operation}')
         effect_id = self.effect_id.get()
+
+        # the number beside each slider
+        for key, display in self.display_tkvars.items():
+            if key in self.digits and key in self.tkvars:
+                try:
+                    display.set(self.cosmetic(key, self.tkvars[key].get()))
+                except (tk.TclError, ValueError):
+                    pass
 
         with models.Session(models.engine) as session:
             # fragile, varname is what is coming off the trace trigger
@@ -399,5 +399,13 @@ class EffectParameterEditor(ctk.CTkFrame):
                             f'Invalid configuration.  '
                             f'{setting.key} is not available for '
                             f'{self}')
-                
+
+            # a setting added to the effect after this character was made
+            # (Vocoder's Mix): follow it too, so a change shows and is saved
+            # (reconfig adds it to the database)
+            for key, tkvar in self.tkvars.items():
+                if key not in found and key not in self.traces and key not in IGNORE_SETTING:
+                    tkvar.trace_add("write", self.reconfig)
+                    self.traces[key] = tkvar
+
             session.commit()

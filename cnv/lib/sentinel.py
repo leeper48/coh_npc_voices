@@ -10,7 +10,7 @@ button only holds back when a Sentinel was summoned a moment ago
 after all, the game says so, and when the power has recharged a few seconds
 later Sidekick summons it again.
 
-- In the game: /bind ctrl+F12 "powexeclocation me Voltaic Sentinel"
+- In the game: /bind ctrl+F13 "powexeclocation me Voltaic Sentinel"
   (GAME_KEY; Sidekick presses it for you, so it's never pressed by hand).
 - The button: Y on the controller, or Ctrl+F11 (TRIGGER_NAME) on the
   keyboard.
@@ -44,7 +44,7 @@ log = logging.getLogger(__name__)
 TOGGLE = "Smart Sentinel Button"
 POWER = "Voltaic Sentinel"
 TRIGGER_NAME = "Ctrl+F11"
-GAME_KEY_NAME = "Ctrl+F12"
+GAME_KEY_NAME = "Ctrl+F13"
 
 MOD_CONTROL = 0x0002
 MOD_NOREPEAT = 0x4000
@@ -55,7 +55,10 @@ HOTKEY_ID = 0x5354  # any number of our own
 
 # scan codes, which games read
 SCAN_CTRL = 0x1D
-SCAN_F12 = 0x58
+# F13: no keyboard has it, so no character binds it, and a press on a
+# character without the Sentinel bind does nothing.  (Ctrl+F12 reached such a
+# character as plain F12, which can be a costume change.)
+SCAN_F13 = 0x64
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_SCANCODE = 0x0008
 
@@ -79,6 +82,25 @@ OUT = re.compile(r"You focus your electrical powers to form a Voltaic Sentinel!"
 GONE = re.compile(r"Shutting off Voltaic Sentinel\.|Voltaic Sentinel is recharged\.|"
                   r"Welcome to City of Heroes, |Passcode accepted for ")
 SHUT_OFF = re.compile(r"Shutting off Voltaic Sentinel\.")
+# lines that only a character with the power gets (GONE also matches logins)
+SENTINEL_NAMED = re.compile(r"Shutting off Voltaic Sentinel\.|Voltaic Sentinel is recharged\.")
+WELCOME = re.compile(r"Welcome to City of Heroes, (.+?)!")
+# characters that have summoned a Voltaic Sentinel: the button only works
+# for them ("sentinel_characters" in config.json)
+CHARACTERS_KEY = "sentinel_characters"
+_character = [None]  # who is logged in, from the log
+# a new login.  Changing character doesn't always say "Welcome" in the log
+# (not when chat logging starts after it), so who is playing isn't known.
+NEW_LOGIN = re.compile(r"Your chat is now being logged\.")
+# a login that names you, while the game hands out free respecs
+RESPEC_LOGIN = re.compile(r"You have granted a free\s+GM respec to (.+?)\.\s*$")
+# a power used on yourself: "HIT <you>! Your Hasten power is autohit." then
+# "<you> HITS you! Hasten power was autohit."
+SELF_HIT_FIRST = re.compile(r"HIT (.+)! Your (.+) power is autohit\.")
+SELF_HIT_SECOND = re.compile(r"(?:^|\d\d:\d\d:\d\d )(.+) HITS you! (.+) power was autohit\.")
+_previous = [None]  # the last line's self-hit, if it was one
+# a Voltaic Sentinel line since the last login: whoever it is has one
+_seen_this_login = [False]
 RECHARGED = re.compile(r"Voltaic Sentinel is recharged\.")
 
 user32 = ctypes.windll.user32
@@ -111,14 +133,53 @@ def _key(scan, up=False):
     return item
 
 
+# Ctrl is held a moment around the key, as a hand would: sent as one burst,
+# a busy game could read the key after it had seen Ctrl let go.
+KEY_GAP_SECONDS = 0.04
+
+
+def _send_keys(*keys):
+    items = (_Input * len(keys))(*keys)
+    user32.SendInput(len(keys), items, ctypes.sizeof(_Input))
+
+
 def _press_game_key():
-    keys = (_Input * 4)(_key(SCAN_CTRL), _key(SCAN_F12), _key(SCAN_F12, True), _key(SCAN_CTRL, True))
-    user32.SendInput(4, keys, ctypes.sizeof(_Input))
+    _send_keys(_key(SCAN_CTRL))
+    try:
+        time.sleep(KEY_GAP_SECONDS)
+        _send_keys(_key(SCAN_F13))
+        time.sleep(KEY_GAP_SECONDS)
+        _send_keys(_key(SCAN_F13, True))
+        time.sleep(KEY_GAP_SECONDS)
+    finally:
+        _send_keys(_key(SCAN_CTRL, True))
+
+
+def _known_characters():
+    return list(settings.get_config_key(CHARACTERS_KEY, []) or [])
 
 
 def observe(line, now=None):
     """Follow the Sentinel in a chat log line."""
     now = time.monotonic() if now is None else now
+    welcome = WELCOME.search(line) or RESPEC_LOGIN.search(line)
+    first, second = SELF_HIT_FIRST.search(line), SELF_HIT_SECOND.search(line)
+    if second and _previous[0] == second.groups():
+        _character[0] = second.group(1).strip()
+    _previous[0] = first.groups() if first else None
+    if welcome:
+        _character[0] = welcome.group(1).strip()
+        _seen_this_login[0] = False
+    elif NEW_LOGIN.search(line):
+        _character[0] = None
+        _seen_this_login[0] = False
+    if OUT.search(line) or SENTINEL_NAMED.search(line):
+        _seen_this_login[0] = True
+    if OUT.search(line) and _character[0]:
+        known = _known_characters()
+        if _character[0] not in known:
+            settings.set_config_key(CHARACTERS_KEY, known + [_character[0]])
+            log.info("%s has a %s: the button works for them", _character[0], POWER)
     if OUT.search(line):
         if not out.is_set():
             log.info("%s is out", POWER)
@@ -183,6 +244,13 @@ def _send(now):
 def pressed(now=None):
     """The button was pressed: summon unless one was just summoned.  Returns what was done."""
     now = time.monotonic() if now is None else now
+    # a key press on a character without the Sentinel does nothing, but press
+    # only for one known to have a Sentinel, or once this login has shown one
+    if not _seen_this_login[0]:
+        if _character[0] is None:
+            return "not pressed: no %s seen since you logged in" % POWER
+        if _character[0] not in _known_characters():
+            return "not pressed: %s has no %s" % (_character[0], POWER)
     if now < _pending_until[0]:
         return "on its way"
     if _resummon[0]:

@@ -203,7 +203,9 @@ class CombatLines:
         if not found:
             return
         name = (found.group("a") or found.group("b") or found.group("c") or "").strip()
-        data = settings.get_npc_data(name) if name else None
+        # only groups the game data is sure of: not a placeholder rank's, and
+        # not one learned from an earlier fight
+        data = settings.get_npc_data(name) if name and settings.group_is_known(name) else None
         group = (data or {}).get("group_name")
         if not group or group.startswith("("):
             return
@@ -232,6 +234,10 @@ class CombatLines:
         if not found:
             return None
         name = found.group(1).strip()
+        if " and their " in name or "Mission Accomplished" in name:
+            # "You have defeated Orestes and their Circle Of Thorns crew.
+            # Mission Accomplished": the mission's end, not someone falling
+            return None
         if not name or name == hero_name or NOT_SPEAKERS.search(name):
             return None
         if not settings.get_toggle(settings.taggify(TOGGLE), "on"):

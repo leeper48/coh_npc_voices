@@ -612,8 +612,32 @@ def learn_group(character_name, group_name):
     os.replace(scratch, LEARNED_GROUPS_FILE)
 
 
+# Groups in the game data that say nothing about who someone is: "Lieutenant",
+# "Minion", "Boss", "Elite Boss" and "Arch Villain" are the ranks of
+# player-made (Architect) villains, and the same names are used by many
+# groups.  They take the group being fought around them instead.
+PLACEHOLDER_GROUPS = {"customcritter"}
+
+
+def is_placeholder_group(group_name):
+    return (group_name or "").replace(" ", "").lower() in PLACEHOLDER_GROUPS
+
+
+def group_is_known(character_name):
+    """Does the game data (or a setting) say which group this NPC is in?"""
+    found = _game_npc_data(character_name)
+    if found is not None:
+        return not is_placeholder_group(found.get("group_name"))
+    return character_name in NPC_GROUP_EXTRAS
+
+
 def get_npc_data(character_name):
     found = _game_npc_data(character_name)
+    if found is not None and is_placeholder_group(found.get("group_name")):
+        group = learned_groups().get(character_name)
+        if group:
+            return dict(found, group_name=group)
+        return found
     if found is None and character_name in NPC_GROUP_EXTRAS:
         return {"group_name": NPC_GROUP_EXTRAS[character_name], "gender": None, "description": ""}
     if found is None:
@@ -1164,6 +1188,11 @@ def direction_as_sentence(tags):
 RIKTI_GROUP_PATTERN = re.compile(r"^rikti", re.I)
 RIKTI_NAME_PATTERN = re.compile(r"\brikti\b", re.I)
 RIKTI_NOT_PATTERN = re.compile(r"\bfreak\b|\bcrate\b|\bmonkey\b", re.I)
+# The game files file some Rikti ranks (Chief Mentalist, Chief Soldier,
+# Conscript, Headman Gunman) under "Shadow Shard Reflections", beside the
+# Penumbra, who aren't Rikti.
+RIKTI_ALSO_GROUP_PATTERN = re.compile(r"^shadow ?shard ?reflections$", re.I)
+RIKTI_ALSO_NOT_PATTERN = re.compile(r"\bpenumbra\b", re.I)
 
 
 def is_rikti(character_name, group_name=None):
@@ -1179,6 +1208,8 @@ def is_rikti(character_name, group_name=None):
     group_name = npc_data.get("group_name") or group_name or ""
     if RIKTI_NOT_PATTERN.search(character_name or "") or is_robot(character_name, group_name):
         return False
+    if RIKTI_ALSO_GROUP_PATTERN.search(group_name) and not RIKTI_ALSO_NOT_PATTERN.search(character_name or ""):
+        return True
     return bool(RIKTI_GROUP_PATTERN.search(group_name) or RIKTI_NAME_PATTERN.search(character_name or ""))
 
 

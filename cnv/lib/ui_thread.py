@@ -1,15 +1,19 @@
 """
-Run a little work on the window's own thread.
+Run the steps that touch Tk on the one thread that owns Tk.
 
 Setting up a line to record (the character's engine and effects) touches
-Tk, and Tk calls from the speech threads failed now and then with "main
-thread is not in main loop", losing the line.  So the speech threads hand
-that step to the window's thread, which runs it on its next tick (pump(),
-called by sidekick.py every TICK_MS) and passes the result back.  The slow
-part, the recording itself, stays on the speech threads.
+Tk.  Speech runs in a process of its own (cnv/tabs/character.py starts it),
+where Tk makes a hidden window the first time it is used and belongs to that
+thread for good; a call from any other thread failed with "main thread is not
+in main loop", and the line was lost.
 
-Without a window (a script, a test) nothing calls pump(), and the work is
-done where it is asked for, as before.
+So the speech thread claims Tk (own()) before anything else touches it, and
+other threads hand it the work with run(); it does that work whenever it
+calls pump().  The slow part, the recording itself, can go anywhere.
+
+In a process where nothing has claimed Tk (the window's own, a script), the
+main thread is the owner when a window loop pumps, and otherwise the work is
+done where it is asked for.
 """
 import queue
 import threading
@@ -17,16 +21,29 @@ import time
 from concurrent.futures import Future
 
 _calls = queue.Queue()
+_owner = [None]
 _last_pump = [0.0]
-# no pump for this long: there is no window loop, do the work in place
+# no pump for this long, and no owner: there is no loop, do the work in place
 NO_PUMP_SECONDS = 2.0
 
 
-def run(fn, timeout=30.0):
-    """fn() on the window's thread; its result (or its exception) here."""
-    if threading.current_thread() is threading.main_thread():
-        return fn()
-    if time.monotonic() - _last_pump[0] > NO_PUMP_SECONDS:
+def own():
+    """This thread owns Tk in this process: make its hidden root here."""
+    import tkinter
+    if tkinter._default_root is None:
+        root = tkinter.Tk()
+        root.withdraw()
+    _owner[0] = threading.current_thread()
+
+
+def run(fn, timeout=60.0):
+    """fn() on the thread that owns Tk; its result (or its exception) here."""
+    owner = _owner[0]
+    here = threading.current_thread()
+    if owner is None:
+        if here is threading.main_thread() or time.monotonic() - _last_pump[0] > NO_PUMP_SECONDS:
+            return fn()
+    elif here is owner or not owner.is_alive():
         return fn()
     future = Future()
     _calls.put((fn, future))
@@ -34,7 +51,7 @@ def run(fn, timeout=30.0):
 
 
 def pump():
-    """Called on the window's thread: do what the other threads asked for."""
+    """Called often by the owning thread: do what the other threads asked for."""
     _last_pump[0] = time.monotonic()
     while True:
         try:

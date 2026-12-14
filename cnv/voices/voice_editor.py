@@ -856,6 +856,85 @@ class EffectList(ctk.CTkFrame):
         # self.grid()
 
 
+class TryEffects(ctk.CTkFrame):
+    """
+    Play: one of the character's lines with the effects as the sliders are
+    set now.  It uses the clean copy kept of each recording
+    (voice_builder.KeepDry), so it costs nothing and records nothing.
+    """
+    NONE_YET = "No clean copy yet"
+
+    def __init__(self, master, *args, **kwargs):
+        super().__init__(master, *args, **kwargs)
+        self.name = None
+        self.category = None
+        self.clips = {}
+        self.columnconfigure(1, weight=1)
+        ctk.CTkButton(self, text="▶  Play", width=90, command=self.play).grid(
+            column=0, row=0, padx=(0, 8), pady=(0, 6), sticky="w")
+        self.line = tk.StringVar(value=self.NONE_YET)
+        self.menu = ctk.CTkOptionMenu(self, variable=self.line, values=[self.NONE_YET], dynamic_resizing=False)
+        self.menu.grid(column=1, row=0, pady=(0, 6), sticky="ew")
+        self.note = tk.StringVar(value="")
+        ctk.CTkLabel(self, textvariable=self.note, anchor="w", justify="left", wraplength=520).grid(
+            column=0, row=1, columnspan=2, sticky="ew")
+
+    def load(self, name, category):
+        """The lines this character has a clean copy of, newest first."""
+        import glob
+        from cnv.voices import voice_builder
+        self.name, self.category = name, category
+        _, clean = settings.clean_customer_name(name)
+        folder = os.path.join(settings.clip_library_dir(), voice_builder.DRY_FOLDER, category, clean)
+        found = sorted(glob.glob(os.path.join(folder, "*.wav")), key=os.path.getmtime, reverse=True)
+        # the words of each line, from its file name
+        words = {}
+        try:
+            with models.db() as session:
+                character = models.Character.get(name, category, session)
+                phrases = session.scalars(
+                    select(models.Phrases).where(models.Phrases.character_id == character.id)
+                ).all() if character else []
+                for phrase in phrases:
+                    base = os.path.basename(settings.get_cachefile(name, phrase.text, category, "primary"))
+                    words[base + ".wav"] = phrase.text
+        except Exception as err:
+            log.warning('Could not read the lines of %s: %s', name, err)
+        self.clips = {}
+        for path in found:
+            label = words.get(os.path.basename(path)) or os.path.basename(path)
+            while label in self.clips:
+                label += " "
+            self.clips[label] = path
+        values = list(self.clips) or [self.NONE_YET]
+        self.menu.configure(values=values)
+        self.line.set(values[0])
+        self.note.set("" if self.clips else
+                      "Play needs a clean copy of a line, kept for every line recorded from now on.")
+
+    def play(self):
+        from voicebox.sinks.wavefile import write_audio_to_wav
+        from cnv.voices import voice_builder
+        if self.name is None:
+            return
+        self.load(self.name, self.category) if not self.clips else None
+        path = self.clips.get(self.line.get())
+        if not path:
+            return
+        try:
+            effects = [effect.get_effect() for effect in models.get_effects()]
+            audio = voice_builder.try_effects(path, effects, self.line.get().strip())
+            out = os.path.join(settings.clip_library_dir(), voice_builder.DRY_FOLDER, "_try.wav")
+            write_audio_to_wav(audio, out)
+            if not mixer.get_init():
+                mixer.init()
+            mixer.Sound(file=out).play()
+            self.note.set("")
+        except Exception as err:
+            log.exception('Could not play with these effects')
+            self.note.set("Could not play: %s" % err)
+
+
 class AddEffect(ttk.Frame):
     # where is this 70 coming from?  you got it from where?  what the
     # hell buddy.  This is the shit that causing errors when people
@@ -1005,7 +1084,8 @@ class DetailSide(ctk.CTkScrollableFrame):
         secondary.grid_columnconfigure(0, weight=1)
         
         effects = self.engine_notebook.add('Effects')
-        effects.grid_rowconfigure(0, weight=1)
+        effects.grid_rowconfigure(0, weight=0)
+        effects.grid_rowconfigure(1, weight=1)
         effects.grid_columnconfigure(0, weight=1)
 
         randomize = ctk.CTkButton(
@@ -1026,9 +1106,13 @@ class DetailSide(ctk.CTkScrollableFrame):
         )
         self.secondary_tab.grid(column=0, row=0, sticky="nsew")
 
+        # Play: a line with the effects as they are set
+        self.try_effects = TryEffects(effects, fg_color="transparent")
+        self.try_effects.grid(column=0, row=0, sticky="ew", padx=4, pady=(4, 0))
+
         # list of effects already configured
         self.effect_list = EffectList(effects)
-        self.effect_list.grid(column=0, row=0, sticky="nsew")
+        self.effect_list.grid(column=0, row=1, sticky="nsew")
 
         self.engine_notebook.grid(column=0, row=1, sticky="nsew")
         #.pack(side="top", fill="x", expand=True)
@@ -1153,6 +1237,7 @@ class DetailSide(ctk.CTkScrollableFrame):
             name=name,
             category=category
         )
+        self.try_effects.load(name, category)
 
         # reset the preset selector
         # self.presetSelect.reset()

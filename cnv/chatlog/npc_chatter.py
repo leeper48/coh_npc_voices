@@ -203,6 +203,7 @@ class TightTTS(threading.Thread):
         self.event_queue = event_queue
         self.daemon = True
         self.all_npcs = {}
+        self.tk_ready = threading.Event()
 
         # so we can do this much once.
          
@@ -217,6 +218,8 @@ class TightTTS(threading.Thread):
                     # the directory already exists.  This is not a problem.
                     pass
         self.start()
+        # the log reader starts after this: let this thread claim Tk first
+        self.tk_ready.wait(10)
 
 
     def get_channel(self, name: str, category: str) -> pygame.mixer.Channel:
@@ -285,6 +288,7 @@ class TightTTS(threading.Thread):
         """
         pair = (self.channels[1], self.channels[2])
         while time.time() < self.overlap_from or all(c.get_busy() for c in pair):
+            ui_thread.pump()
             pygame.time.wait(50)  # milliseconds
         channel = pair[0] if not pair[0].get_busy() else pair[1]
         sound = pygame.mixer.Sound(file=wav_fn)
@@ -307,6 +311,7 @@ class TightTTS(threading.Thread):
             # do this in an async or callback style.
             while channel.get_queue():
                 log.debug(f'[TightTTS.play()] Waiting for channel {channel} queue availability...')
+                ui_thread.pump()
                 pygame.time.wait(250)  # milliseconds
         
         # play this file on this channel, but if you're already
@@ -327,6 +332,12 @@ class TightTTS(threading.Thread):
 
     def run(self):
         log.info('[TightTTS] !! TightTTS is RUNNING !!')
+        # this thread owns Tk in the speech process (cnv/lib/ui_thread.py);
+        # claimed before the log reader can touch it
+        try:
+            ui_thread.own()
+        finally:
+            self.tk_ready.set()
         
         pygame.mixer.init()
         pygame.mixer.set_num_channels(8 + SFX_CHANNELS)
@@ -368,7 +379,9 @@ class TightTTS(threading.Thread):
         while True:
             log.debug('[TightTTS] Top of True')
             while self.lines.empty() and not waiting and not ahead:
-                time.sleep(LOG_CHECK_SECONDS)
+                ui_thread.pump()
+                time.sleep(min(LOG_CHECK_SECONDS, 0.05))
+            ui_thread.pump()
 
             while not self.lines.empty():
                 incoming = self.lines.get()
@@ -397,6 +410,7 @@ class TightTTS(threading.Thread):
                     log.info('[TightTTS] The database is free again')
                 self.db_busy_logged = busy
             if busy:
+                ui_thread.pump()
                 time.sleep(0.5)
 
             # start on the next lines while the ones before them are
@@ -415,6 +429,7 @@ class TightTTS(threading.Thread):
 
             job = ahead[0]
             if job['recording'] is not None and not job['recording'].done():
+                ui_thread.pump()
                 time.sleep(0.05)
                 continue
 
@@ -550,6 +565,18 @@ class TightTTS(threading.Thread):
             if wav_fn:
                 self.play_sfx(wav_fn, job['name'])
 
+    @staticmethod
+    def mark_spoke(name, category_str):
+        """Save that this character spoke just now."""
+        try:
+            with models.db() as session:
+                character = models.Character.get(name, category_str, session)
+                if character is not None:
+                    models.update_character_last_spoke(character.id, session)
+                    session.commit()
+        except Exception as err:
+            log.warning('[TightTTS] Could not save when %s spoke: %s', name, err)
+
     def play_sfx(self, wav_fn, name=None):
         """On a free effects channel, or the one that has played longest."""
         try:
@@ -563,6 +590,8 @@ class TightTTS(threading.Thread):
                 self.sfx_next += 1
             channel.play(sound)
             log.info('[TightTTS] Death call: %s', wav_fn)
+            if name:
+                self.mark_spoke(name, "npc")
         except Exception as err:
             log.warning('[TightTTS] Could not play death call %s: %s', wav_fn, err)
 
@@ -636,16 +665,10 @@ class TightTTS(threading.Thread):
             )
 
         wav_fn = self.find_clip(job)
+        # every line, new or heard before: the lists on the Character tab go
+        # by this time
+        self.mark_spoke(name, category_str)
         if wav_fn is None or recording is not None:
-            # a new line.  Building session out here keeps character alive
-            # and tied to the database for the calls below.
-            with models.db() as session:
-                character = models.Character.get(name, category_str, session)
-                models.update_character_last_spoke(character.id, session)
-                # saved here: nothing later does it for a line that was
-                # recorded on the side, and the lists on the Character tab
-                # go by this time
-                session.commit()
             if wav_fn is None:
                 # set up on the window's thread, recorded here
                 try:
@@ -869,36 +892,43 @@ class LogStream:
     channel_guide = {
         'SuperGroup': {
             'enabled': settings.get_toggle(settings.taggify('Speak SuperGroup'), 'on'),
+            'toggle': ('Speak SuperGroup', 'on'),
             'name': "player",
             'parser': 'channel_chat_parser'
         },
         'League': {
             'enabled': settings.get_toggle(settings.taggify('Speak League'), 'on'),
+            'toggle': ('Speak League', 'on'),
             'name': "player",
             'parser': 'channel_chat_parser'
         },
         'NPC': {
             'enabled': settings.get_toggle(settings.taggify('Speak NPC'), 'on'),
+            'toggle': ('Speak NPC', 'on'),
             'name': "npc",
             'parser': 'channel_chat_parser'
         },
         'Team': {
             'enabled': settings.get_toggle(settings.taggify('Speak Team'), 'on'),
+            'toggle': ('Speak Team', 'on'),
             'name': "player",
             'parser': 'channel_chat_parser'
         },
         'Tell': {
             'enabled': settings.get_toggle(settings.taggify('Speak Tell'), 'on'),
+            'toggle': ('Speak Tell', 'on'),
             'name': "player",
             'parser': 'tell_chat_parser'
         },
         'Caption': {
             'enabled': settings.get_toggle(settings.taggify('Speak Captions'), 'on'),
+            'toggle': ('Speak Captions', 'on'),
             'name': "npc",
             'parser': 'caption_parser'
         },
         'Local': {
             'enabled': settings.get_toggle(settings.taggify('Speak Local'), 'on'),
+            'toggle': ('Speak Local', 'on'),
             'name': "player",
             'parser': 'channel_chat_parser'
         },
@@ -912,6 +942,7 @@ class LogStream:
         # the police band: "Warning: Superadine raid in progress in Skyway City."
         'PPD': {
             'enabled': settings.get_toggle(settings.taggify('Speak Zone Events'), 'on'),
+            'toggle': ('Speak Zone Events', 'on'),
             'name': "npc",
             'parser': 'zone_event_parser'
         },
@@ -928,8 +959,10 @@ class LogStream:
     # Zone events that arrive with no channel in front of them:
     #   Adamastor has appeared in Echo: Dark Astoria.
     #   <player> has unleashed a Winter Lord in Brickstown!
+    #   The Seed of Hamidon is infesting First Ward!
     ZONE_EVENT_PATTERN = re.compile(
-        r"^.{1,60} has (appeared|unleashed an? .{1,40}) in .{1,40}[.!]?$"
+        r"^(.{1,60} has (appeared|unleashed an? .{1,40}) in .{1,40}"
+        r"|.{1,60} is (infesting|invading) .{1,40})[.!]?$"
     )
     # "Alex has unleashed a Winter Lord in Steel Canyon!" is said as "Winter
     # Lord in Steel Canyon!": without the player's name one recording serves
@@ -958,6 +991,7 @@ class LogStream:
         """
         self.logdir = logdir
         self.hero = None
+        self.previous_line = ""
         # enemies you fight now and then say a line they've said before
         self.combat_lines = CombatLines()
         # who is (as far as we know) currently speaking as CAPTION ?
@@ -983,6 +1017,37 @@ class LogStream:
     # how many log files before the newest are looked through for a login
     LOGIN_FILES_BACK = 2
 
+    # Changing character doesn't always say "Welcome" in the log (not when chat
+    # logging is turned on after it), but these lines name you too:
+    #   [17:57:32] You have granted a free  GM respec to Alex.
+    #       (at each login while the game hands out free respecs)
+    #   HIT Alex! Your Hasten power is autohit.
+    #   Alex HITS you! Hasten power was autohit.
+    #       (a power used on yourself: both lines, one after the other)
+    RESPEC_LOGIN = re.compile(r"^(?:\[[\d:]+\] )?You have granted a free\s+GM respec to (.+?)\.$")
+    SELF_HIT_FIRST = re.compile(r"^HIT (.+)! Your (.+) power is autohit\.$")
+    SELF_HIT_SECOND = re.compile(r"^(.+) HITS you! (.+) power was autohit\.$")
+
+    @classmethod
+    def character_named(cls, line_string, previous):
+        """Your character's name, when this log line (after previous) gives it."""
+        found = cls.RESPEC_LOGIN.match(line_string)
+        if found:
+            return found.group(1).strip()
+        second = cls.SELF_HIT_SECOND.match(line_string)
+        first = cls.SELF_HIT_FIRST.match(previous or "")
+        if first and second and first.groups() == second.groups():
+            return second.group(1).strip()
+        return None
+
+    def change_character(self, hero_name):
+        """You are now playing hero_name: tell the window, if it's news."""
+        if not hero_name or (self.hero and hero_name == self.hero.name):
+            return
+        log.info('Now playing %s', hero_name)
+        self.hero = Hero(hero_name)
+        self.event_queue.put(("SET_CHARACTER", self.hero.name))
+
     @staticmethod
     def last_login_in(filename):
         """
@@ -990,6 +1055,7 @@ class LogStream:
         hero), or None when there isn't one.
         """
         found = None
+        previous = ""
         try:
             with open(filename, 'r', encoding="utf-8", errors="replace") as handle:
                 for line in handle:
@@ -997,7 +1063,16 @@ class LogStream:
                         datestr, timestr, line_string = line.split(None, 2)
                     except ValueError:
                         continue
+                    line_string = re.sub(r"<[^>]*>", "", line_string).strip()
+                    named = LogStream.character_named(line_string, previous)
+                    previous = line_string
+                    if named:
+                        # hero or villain isn't said: as the last login was
+                        found = (named, found[1] if found else True)
+                        continue
                     lstring = line_string.split()
+                    if not lstring:
+                        continue
                     if lstring[0:5] == ["Welcome", "to", "City", "of", "Heroes,"]:
                         # Welcome to City of Heroes, <HERO NAME>!
                         found = (" ".join(lstring[5:]).strip("!"), True)
@@ -1296,7 +1371,14 @@ class LogStream:
         
         return self.caption_speaker, dialog
 
-    def learn_villain_group(self, speaker, dialog=""):
+    def learn_villain_group(self, speaker, dialog="", enemy=False):
+        """
+        An NPC the game data has no group for (or only a placeholder rank's)
+        takes the group being fought around them.  A defeated enemy is a
+        villain whatever they said; a speaker only when they sound like one.
+        A placeholder rank ("Lieutenant") follows each fight, a named villain
+        keeps the first group found.
+        """
         """
         An NPC the game data doesn't know, speaking while you fight one group
         (a mission boss among Circle of Thorns): give them that group, so they
@@ -1304,11 +1386,20 @@ class LogStream:
         columns of npc_voice_genders.csv still win.
         """
         try:
-            if settings.get_npc_data(speaker) is not None:
+            if settings.group_is_known(speaker):
                 return
-            if not settings.sounds_like_villain(speaker, dialog):
+            data = settings.get_npc_data(speaker)
+            placeholder = data is not None and (
+                settings.is_placeholder_group(data.get("group_name"))
+                or speaker in settings.learned_groups() and settings._game_npc_data(speaker) is not None
+            )
+            if data is not None and not placeholder:
+                return
+            if not enemy and not settings.sounds_like_villain(speaker, dialog):
                 return
             group = self.combat_lines.current_group()
+            if group and data is not None and data.get("group_name") == group:
+                return
             if group:
                 settings.learn_group(speaker, group)
                 log.info('%s speaks while you fight %s: giving them that group', speaker, group)
@@ -1341,6 +1432,7 @@ class LogStream:
             # log.info('Applying channel guide %s', guide)
             # channel messages are _from_ someone, the parsers extract that.
             parser = getattr(self, guide['parser'])
+            said = dialog
             try:
                 speaker, dialog = parser(lstring)
             except ValueError:
@@ -1349,6 +1441,11 @@ class LogStream:
                 # It used to end the log reader, and with it all speech.
                 log.info('No speaker in this %s line, not speaking it', channel)
                 return
+            if channel == 'NPC' and ':' in said:
+                # the name as the game wrote it: lstring has lost its full
+                # stops, and "Sgt Major" isn't the "Sgt. Major" of the game
+                # data (no group, so no accent)
+                speaker = said.split(':', 1)[0].strip() or speaker
             if dialog:
                 dialog = self.gamerspeak_expansion(dialog)
             if dialog and guide['name'] == 'player' and settings.get_toggle(
@@ -1389,7 +1486,7 @@ class LogStream:
                 # speaker name, spoken dialog, channel (npc, system, player)
                 log.debug(f"Speaking: {speaker}, {dialog}, {guide['name']}")
                 
-                if settings.get_config_key('Announce Speaker', False) and speaker not in settings.NARRATOR_DIRECTIONS:
+                if settings.get_toggle(settings.taggify('Announce Speaker')) and speaker not in settings.NARRATOR_DIRECTIONS:
                     # self-announce?  lets try it..
                     dialog = f"{speaker} says, {dialog}"
 
@@ -1570,6 +1667,11 @@ Ten missions, ends in fight against AV Vandal'''
                             log.error(err)
                             raise
 
+                        named = self.character_named(line_string, self.previous_line)
+                        self.previous_line = line_string
+                        if named:
+                            self.change_character(named)
+
                         # if the first word starts with [, it is a channel indicator.  Send this off to channel_messager and move on.
                         if lstring[0][0] == "[":
                             log.debug('Invoking channel_messager()')
@@ -1592,6 +1694,7 @@ Ten missions, ends in fight against AV Vandal'''
                                 line_string, self.hero.name if self.hero else None
                             )
                             if death:
+                                self.learn_villain_group(death[0], enemy=True)
                                 log.info('Death call: %s: %s', death[0], death[1])
                                 self.speaking_queue.put((death[0], death[1], "npc", 1.0))
 
@@ -1725,12 +1828,7 @@ Ten missions, ends in fight against AV Vandal'''
                                 # we've _changed_ characters.
                             
                                 # Welcome to City of Heroes, <HERO NAME>
-                                hero_name = " ".join(lstring[5:]).strip("!")
-                                if hero_name != self.hero.name:
-                                    self.hero = Hero(hero_name)
-
-                                    # we want to notify upstream UI about this.
-                                    self.event_queue.put(("SET_CHARACTER", self.hero.name))
+                                self.change_character(" ".join(lstring[5:]).strip("!"))
                             else:
                                 # I don't think this is a possible code path
                                 # find_character_login should have already set self.hero()
