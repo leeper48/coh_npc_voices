@@ -1,5 +1,6 @@
 import logging
 import os
+import shutil
 import re
 
 import pyfiglet
@@ -82,8 +83,14 @@ class KeepDry(voicebox.effects.Effect):
 
     def __init__(self, path):
         self.path = path
+        self.level_db = None  # how loud the clean voice is, for Match Level
 
     def apply(self, audio):
+        try:
+            from cnv.effects.matchlevel import loudness_db
+            self.level_db = loudness_db(audio.signal)
+        except Exception as err:
+            log.warning('Could not measure %s: %s', self.path, err)
         try:
             from voicebox.sinks.wavefile import write_audio_to_wav
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -91,6 +98,16 @@ class KeepDry(voicebox.effects.Effect):
         except Exception as err:
             log.warning('Could not keep a clean copy of %s: %s', self.path, err)
         return audio
+
+
+def link_match_level(effect_list, source=None, reference_db=None):
+    """Tell any Match Level in the chain how loud the clean voice is (or where to read it)."""
+    from cnv.effects.matchlevel import MatchLevelEffect
+    for effect in effect_list:
+        if isinstance(effect, MatchLevelEffect):
+            effect.source = source
+            effect.reference_db = reference_db
+    return effect_list
 
 
 def newest_dry(category_str, name):
@@ -101,7 +118,7 @@ def newest_dry(category_str, name):
     return max(found, key=os.path.getmtime) if found else None
 
 
-def try_effects(dry_wav, effects, message=None):
+def try_effects(dry_wav, effects, message=None, name=None):
     """
     The clean copy dry_wav of the line message with these voicebox effects on
     it (and the death-call fade if it is one), as a voicebox Audio.  Nothing
@@ -118,7 +135,14 @@ def try_effects(dry_wav, effects, message=None):
     if channels > 1:
         signal = signal.reshape(-1, channels).mean(axis=1)
     audio = voicebox.audio.Audio(signal=signal, sample_rate=rate)
-    for effect in list(effects) + line_effects(message or ""):
+    from cnv.effects.matchlevel import loudness_db
+    after = line_effects(message or "", name)
+    if os.path.exists(dry_wav + ".faded"):
+        # a clip kept as the clean copy after the fact (it had no effects of
+        # its own) may already have its line's fade: "<copy>.wav.faded" says so
+        after = [effect for effect in after if not isinstance(effect, FadeOut)]
+    link_match_level(list(effects) + after, reference_db=loudness_db(signal))
+    for effect in list(effects) + after:
         audio = effect.apply(audio)
     return audio
 
@@ -142,13 +166,67 @@ def redo_from_dry(character, message, session):
         effect_instance.effect_id.set(effect.id)
         effect_instance.load()
         effect_list.append(effect_instance.get_effect())
-    write_audio_to_wav(try_effects(dry, effect_list, message), cachefile + '.wav')
+    write_audio_to_wav(try_effects(dry, effect_list, message, character.name), cachefile + '.wav')
     return True
 
 
-def line_effects(message):
+def preset_effects(preset_name):
+    """The effects of a presets.json entry, ready to use."""
+    out = []
+    for spec in (settings.get_preset(preset_name) or {}).get("Effects", []):
+        effect = effect_registry.get_effect(spec["name"])(None)
+        for key, value in spec.items():
+            if key == "name" or key not in effect.tkvars:
+                continue
+            var = effect.tkvars[key]
+            try:
+                var.set(type(var.get())(value) if not isinstance(var.get(), str) else value)
+            except (ValueError, TypeError):
+                var.set(value)
+        out.append(effect.get_effect())
+    return out
+
+
+def borrow_death_call(character, message, session):
+    """
+    This death call made from the standard recording of the cry for the
+    character's gender (settings.standard_death_call), with this character's
+    effects.  Nothing is recorded.  True when done.
+    """
+    try:
+        if not settings.is_death_call(message) or character.cat_str() != 'npc':
+            return False
+        standard = settings.standard_death_call(settings.get_npc_gender(character.name), message)
+        if standard is None:
+            return False
+        source, faded = standard
+        cachefile = settings.get_cachefile(character.name, message, character.cat_str(), 'primary')
+        dry = dry_path(cachefile)
+        os.makedirs(os.path.dirname(dry), exist_ok=True)
+        shutil.copy(source, dry)
+        if faded:
+            open(dry + ".faded", "w").close()
+        elif os.path.exists(dry + ".faded"):
+            os.remove(dry + ".faded")
+        log.info('%s: %s copied from %s', character.name, message, source)
+        return redo_from_dry(character, message, session)
+    except Exception as err:
+        log.warning('Could not copy a death call for %s: %s', character.name, err)
+        return False
+
+
+def line_effects(message, name=None):
     """Effects for this line in particular, after the character's own."""
-    return [FadeOut()] if settings.is_death_call(message) else []
+    if not settings.is_death_call(message):
+        return []
+    extra = []
+    preset = settings.death_effect_preset(name) if name else None
+    if preset:
+        try:
+            extra = preset_effects(preset)
+        except Exception as err:
+            log.warning('Could not make the %s effects: %s', preset, err)
+    return extra + [FadeOut()]
 
 
 def speed_effects(character):
@@ -172,6 +250,10 @@ def prepare(character, message, session):
     if character.engine not in BACKGROUND_ENGINES or ENGINE_OVERRIDE.get(character.engine, False):
         return None
 
+    if borrow_death_call(character, message, session):
+        # copied from another group's recording, not recorded: done already
+        return lambda: None
+
     effect_list = speed_effects(character)
     for effect in session.scalars(
         select(models.Effects).where(models.Effects.character_id == character.id)
@@ -180,11 +262,13 @@ def prepare(character, message, session):
         effect_instance.effect_id.set(effect.id)
         effect_instance.load()
         effect_list.append(effect_instance.get_effect())
-    effect_list += line_effects(message)
+    effect_list += line_effects(message, character.name)
 
     cachefile = settings.get_cachefile(character.name, message, character.cat_str(), 'primary')
     os.makedirs(os.path.dirname(cachefile), exist_ok=True)
-    effect_list.insert(0, KeepDry(dry_path(cachefile)))
+    keep_dry = KeepDry(dry_path(cachefile))
+    effect_list.insert(0, keep_dry)
+    link_match_level(effect_list, source=keep_dry)
 
     engine = engine_registry.get_engine(character.engine)
     box = voicebox.SimpleVoicebox(
@@ -214,6 +298,9 @@ def create(character, message, session):
     """
     global ENGINE_OVERRIDE
     log.debug(f'voice_builder.create({character=}, {message=})')
+
+    if borrow_death_call(character, message, session):
+        return
     
     voice_effects = session.scalars(
         select(models.Effects).where(
@@ -231,7 +318,7 @@ def create(character, message, session):
         effect_instance.load()  # load the DB config for this effect
 
         effect_list.append(effect_instance.get_effect())
-    effect_list += line_effects(message)
+    effect_list += line_effects(message, character.name)
 
     rank = 'primary'
     if ENGINE_OVERRIDE.get(character.engine, False):
@@ -290,7 +377,9 @@ def create(character, message, session):
         #     sink = Distributor([
         #         SimpleAudioDevice()
         #     ])
-        effect_list = [KeepDry(dry_path(cachefile))] + effect_list
+        keep_dry = KeepDry(dry_path(cachefile))
+        effect_list = [keep_dry] + effect_list
+        link_match_level(effect_list, source=keep_dry)
 
         log.debug(f'Using engine: {character.engine}')
         

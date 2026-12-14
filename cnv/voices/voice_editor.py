@@ -339,7 +339,11 @@ class WavfileMajorFrame(ctk.CTkFrame):
                 self.show_wave(wavfilename)
             
                 log.info(f'Playing {wavfilename}')
-                mixer.Sound(file=wavfilename).play()
+                sound = mixer.Sound(file=wavfilename)
+                sound.set_volume(settings.playback_volume(
+                    name=character.name, text=msg, category=character.cat_str()
+                ))
+                sound.play()
             
     def say_it(self, use_secondary=False):
         """
@@ -923,12 +927,16 @@ class TryEffects(ctk.CTkFrame):
             return
         try:
             effects = [effect.get_effect() for effect in models.get_effects()]
-            audio = voice_builder.try_effects(path, effects, self.line.get().strip())
+            audio = voice_builder.try_effects(path, effects, self.line.get().strip(), self.name)
             out = os.path.join(settings.clip_library_dir(), voice_builder.DRY_FOLDER, "_try.wav")
             write_audio_to_wav(audio, out)
             if not mixer.get_init():
                 mixer.init()
-            mixer.Sound(file=out).play()
+            sound = mixer.Sound(file=out)
+            sound.set_volume(settings.playback_volume(
+                name=self.name, text=self.line.get().strip(), category=self.category
+            ))
+            sound.play()
             self.note.set("")
         except Exception as err:
             log.exception('Could not play with these effects')

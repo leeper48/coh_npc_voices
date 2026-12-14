@@ -55,11 +55,12 @@ LOOKUP_SECONDS = 300
 # what it has said itself.
 BORROW_FROM_GROUP = False
 
-# Death calls: now and then a defeated enemy lets out one of these, in its
-# own voice.  Each name only ever has DEATH_CALLS_PER_NAME of them recorded,
-# to keep ElevenLabs costs down; after that it picks from those.
+# Death calls: now and then a defeated enemy lets out one of these, with its
+# own effects.  They are made from the standard recordings
+# (settings.standard_death_call), so they cost nothing: every name gets all
+# of them.
 DEATH_CALLS = settings.DEATH_CALLS
-DEATH_CALLS_PER_NAME = 2
+DEATH_CALLS_PER_NAME = len(DEATH_CALLS)
 DEATH_CALL_CHANCE = 1.0
 _DEFEATED = re.compile(r"^You have defeated (.+?)\.?$")
 
@@ -90,6 +91,11 @@ def enemy_in(line):
 
 
 # which group you're fighting: enemies hit, hitting you or defeated lately
+# "Guardian HITS you! Rikti Pistol power had..." / "Guardian hits you with
+# their Crystal Shards for 46.97 points..."
+_POWER_USED = re.compile(
+    r"^(?P<name>[A-Z].+?) (?:(?:HITS you|MISSES)! (?P<a>.+?) power (?:had|was)|hits you with their (?P<b>.+?) for )"
+)
 _FIGHTING = re.compile(
     r"^(?:You hit (?P<a>.+?) with |(?P<b>[A-Z].+?) (?:HITS you|hits you|MISSES)|You have defeated (?P<c>.+?)\.?$)"
 )
@@ -197,8 +203,25 @@ class CombatLines:
         self.known[None] = (self.now(), names)
         return names
 
+    def same_name(self, name):
+        """
+        A name several groups share, as the one whose power it used on you
+        last ("Guardian (Rikti)"); the name as it is when none has been seen.
+        """
+        group = getattr(self, "power_group", {}).get(name)
+        return settings.same_name_in_group(name, group) if group else name
+
     def track_fight(self, log_line):
         """Note the group of an enemy in this combat line, for current_group()."""
+        used = _POWER_USED.match(log_line.strip())
+        if used and used.group("name") in settings.SAME_NAME_NPCS:
+            group = settings.SAME_NAME_NPCS[used.group("name")].get(
+                (used.group("a") or used.group("b") or "").strip()
+            )
+            if group:
+                if not hasattr(self, "power_group"):
+                    self.power_group = {}
+                self.power_group[used.group("name")] = group
         found = _FIGHTING.match(log_line.strip())
         if not found:
             return
@@ -263,6 +286,9 @@ class CombatLines:
         """
         self.detector.observe(log_line)
         name = enemy_in(log_line)
+        if name in settings.SAME_NAME_NPCS:
+            # "Guardian" with a Rikti Pistol speaks as "Guardian (Rikti)"
+            name = self.same_name(name)
         if not name or name == hero_name or NOT_SPEAKERS.search(name):
             return None
         if not settings.get_toggle(settings.taggify(TOGGLE), "on"):

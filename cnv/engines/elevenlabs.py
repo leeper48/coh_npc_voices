@@ -365,7 +365,9 @@ class ttsElevenLabs(voicebox.tts.TTS):
         # cost in credits.
         tag = self.accent_tag
         if settings.is_death_call(text):
-            # the accent stays; the dying delivery replaces the usual one
+            # the accent stays (calmed where it must be); the dying delivery
+            # replaces the usual one
+            tag = settings.death_accent(tag)
             for usual in (settings.ENEMY_DELIVERY_TAG, settings.NPC_DELIVERY_TAG):
                 tag = tag.replace(usual, "")
             tag += settings.DEATH_DELIVERY_TAG

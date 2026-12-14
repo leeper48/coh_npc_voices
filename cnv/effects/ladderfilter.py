@@ -78,7 +78,7 @@ Depending on the filter’s mode, frequencies above, below, or on both sides of 
     def get_effect(self):
         effect = voicebox.effects.PedalboardEffect(
             pedalboard.LadderFilter(
-                mode=getattr(pedalboard.LadderFilter.Mode, self.mode.get().split()[0]),
+                mode=getattr(pedalboard.LadderFilter.Mode, self.tkvars['mode'].get().split()[0]),
                 # self.mode_choices.index(),
                 cutoff_hz=self.tkvars['cutoff_hz'].get(), 
                 resonance=self.tkvars['resonance'].get(),

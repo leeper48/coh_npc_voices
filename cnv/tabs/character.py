@@ -883,7 +883,9 @@ class Chatter(ctk.CTkFrame):
             if not mixer.get_init():
                 mixer.init()
             log.info('Playing %s', clip)
-            mixer.Sound(file=clip).play()
+            sound = mixer.Sound(file=clip)
+            sound.set_volume(settings.playback_volume(name=name, clip=clip, category=category))
+            sound.play()
         except Exception as err:
             log.warning('Could not play %s: %s', clip, err)
 
@@ -1111,12 +1113,15 @@ class CharacterTab(ctk.CTkFrame):
         
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=0)
-        self.rowconfigure(1, weight=1)
-        # self.rowconfigure(2, weight=1)
+        self.rowconfigure(1, weight=0)
+        self.rowconfigure(2, weight=1)
 
         self.name = tk.StringVar()
         self.chatter = Chatter(self, event_queue, speaking_queue)
         self.chatter.grid(column=0, row=0, sticky="nsew")
+
+        from cnv.tabs.volume import MasterVolume
+        MasterVolume(self).grid(column=0, row=1, sticky="ew", pady=(4, 0))
 
         self.total_exp = tk.IntVar(value=0)
         self.total_inf = tk.IntVar(value=0)
@@ -1144,7 +1149,7 @@ class CharacterTab(ctk.CTkFrame):
         # influence = self.character_subtabs.add('Influence')
 
         self.character_subtabs.grid(column=0, row=0, sticky="nsew")
-        buffer.grid(column=0, row=1, sticky="nsew")
+        buffer.grid(column=0, row=2, sticky="nsew")
 
         self.start_time = datetime.now()
         

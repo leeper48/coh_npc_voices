@@ -53,6 +53,52 @@
             }
         ]
     },
+    "Devouring Earth": {
+        "Effects": [
+            {
+                "name": "PitchShift",
+                "semitones": "-2.5"
+            },
+            {
+                "name": "Distortion",
+                "drive_db": "22.0"
+            },
+            {
+                "name": "LadderFilter",
+                "mode": "LPF12 low-pass 12dB filter",
+                "cutoff_hz": "2800.0",
+                "resonance": "0.2",
+                "drive": "1.5"
+            },
+            {
+                "name": "Match Level",
+                "offset_db": "0.0"
+            }
+        ]
+    },
+    "Freakshow": {
+        "Effects": [
+            {
+                "name": "PitchShift",
+                "semitones": "-3.5"
+            },
+            {
+                "name": "Distortion",
+                "drive_db": "12.0"
+            },
+            {
+                "name": "Compressor",
+                "threshold_db": "-18.0",
+                "ratio": "4.0",
+                "attack_ms": "1.0",
+                "release_ms": "100"
+            },
+            {
+                "name": "Match Level",
+                "offset_db": "0.0"
+            }
+        ]
+    },
     "Trolls": {
         "Effects": [
             {

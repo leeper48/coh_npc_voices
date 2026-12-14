@@ -142,6 +142,64 @@ def taggify(instr):
     return tag[:10] + "_" + hashlib.sha256(tag.encode('utf8')).hexdigest()[:4]
 
 
+# Playback volumes, set with the sliders on the Configuration tab (0.0 to
+# 1.0): everything Sidekick says, and death calls on top of that.
+MASTER_VOLUME_KEY = "master_volume"
+DEATH_CALL_VOLUME_KEY = "death_call_volume"
+VOLUME_DEFAULTS = {MASTER_VOLUME_KEY: 1.0, DEATH_CALL_VOLUME_KEY: 0.6}
+
+
+def get_volume(key):
+    try:
+        return max(0.0, min(1.0, float(get_config_key(key, VOLUME_DEFAULTS[key]))))
+    except (TypeError, ValueError):
+        return VOLUME_DEFAULTS[key]
+
+
+# robots' death calls (Clockwork included) play this much quieter again:
+# the robot effects make them shrill and bring up the quiet tail of the cry
+ROBOT_DEATH_CALL_VOLUME = 0.45
+# groups whose death calls play at their own level instead (in place of the
+# robots' own), e.g.
+#   (re.compile(r"^clockwork", re.I), 0.45),
+GROUP_DEATH_CALL_VOLUME = ()
+
+
+def death_call_volume_factor(name, category="npc"):
+    """How much quieter this NPC's death calls play than the slider says."""
+    if not name or category != "npc":
+        return 1.0
+    group = (get_npc_data(name) or {}).get("group_name") or ""
+    for pattern, factor in GROUP_DEATH_CALL_VOLUME:
+        if pattern.search(group):
+            return factor
+    return ROBOT_DEATH_CALL_VOLUME if is_robot(name) else 1.0
+
+
+def playback_volume(name=None, text=None, clip=None, category="npc"):
+    """
+    How loud to play a line, as the sliders say: Master Volume, and for a
+    death call (known from its text, or from its clip's file name) Death Call
+    Volume on top.  For the window's Play buttons and the speech side alike.
+    """
+    volume = get_volume(MASTER_VOLUME_KEY)
+    death = is_death_call(text) if text else False
+    if not death and clip and name:
+        base = os.path.splitext(os.path.basename(clip))[0]
+        death = any(
+            os.path.basename(get_cachefile(name, call, category, "primary")) == base
+            for call in DEATH_CALLS
+        )
+    if death:
+        volume *= get_volume(DEATH_CALL_VOLUME_KEY)
+        volume *= death_call_volume_factor(name, category)
+    return max(0.0, min(1.0, volume))
+
+
+def set_volume(key, value):
+    set_config_key(key, round(max(0.0, min(1.0, float(value))), 2))
+
+
 def set_toggle(key, value):
     set_config_key(
         key=f'toggle_{key}',
@@ -625,13 +683,47 @@ def is_placeholder_group(group_name):
 
 def group_is_known(character_name):
     """Does the game data (or a setting) say which group this NPC is in?"""
+    if character_name in SAME_NAME_NPCS:
+        return False  # it says, but it may be one of the others
     found = _game_npc_data(character_name)
     if found is not None:
         return not is_placeholder_group(found.get("group_name"))
     return character_name in NPC_GROUP_EXTRAS
 
 
+# Names that several groups' NPCs share: "Guardian" is a Rikti, a Devouring
+# Earth crystal guardian and (in the game data, the only one it lists) a
+# Circle of Thorns follower.  The powers it uses on you tell them apart: it is
+# filed as "Guardian (Rikti)", with its own voice, effects and clips.
+SAME_NAME_NPCS = {
+    "Guardian": {
+        "Rikti Pistol": "Rikti",
+        "Crystal Shards": "DevouringEarth",
+        "Pummel": "DevouringEarth",
+    },
+}
+_SAME_NAME = re.compile(r"^(?P<name>.+) \((?P<group>[^()]+)\)$")
+
+
+def same_name_in_group(character_name, group_name):
+    """ "Guardian", "DevouringEarth" -> "Guardian (Devouring Earth)" """
+    label = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", group_name or "").strip()
+    return f"{character_name} ({label})" if label else character_name
+
+
+def _same_name_data(character_name):
+    found = _SAME_NAME.match(character_name or "")
+    if not found or found.group("name") not in SAME_NAME_NPCS:
+        return None
+    base = _game_npc_data(found.group("name")) or {}
+    return {"group_name": found.group("group").replace(" ", ""),
+            "gender": base.get("gender"), "description": ""}
+
+
 def get_npc_data(character_name):
+    split = _same_name_data(character_name)
+    if split is not None:
+        return split
     found = _game_npc_data(character_name)
     if found is not None and is_placeholder_group(found.get("group_name")):
         group = learned_groups().get(character_name)
@@ -942,7 +1034,8 @@ ROBOT_NAME_PATTERN = re.compile(
     r"|\bjaeger\b|\bwar ?hulk\b|\bautomatons?\b|\bandroids?\b|\bturrets?\b"
     r"|\bclockwork\b|\bclass titan\b|\bkronos\b|\bbattle orb\b"
     r"|\boscillator\b|\bzenith\b|\bfake nemesis\b|\bcataphract\b"
-    r"|\b\d*[A9]CU\b|\bcolossus\b)", re.I
+    r"|\b\d*[A9]CU\b|\bcolossus\b"
+    r"|\bcrey (?:\w+ )*tanks?\b)", re.I
 )
 # Praetorian machines whose names don't say so; their descriptions do.
 ROBOT_DESCRIPTION_PATTERN = re.compile(
@@ -1104,6 +1197,58 @@ ENEMY_DELIVERY_TAG = "[angry, aggressive, intense] "
 # (cnv/voices/voice_builder.py).
 DEATH_CALLS = ("Aaarrrgghhhhh...", "Uuugghhhhhh...", "Dooohhhhhh...", "Grrrrrrrrr...")
 DEATH_DELIVERY_TAG = "[dying, anguished final cry, trailing off] "
+# Accents that suit what an NPC says but not how it dies: on a death call the
+# first is asked for as the second (a Freakshow cackles while talking, but
+# laughing all the way down was too much).
+DEATH_ACCENTS = {
+    "[manic, unhinged, cackling]": "[unhinged, frenzied]",
+}
+
+
+# Effects for a group's death calls only, before the fade: a preset in
+# presets.json, e.g.
+#   (re.compile(r"^freakshow", re.I), "Freakshow Death Call"),
+# (the Freakshow's deeper, rougher sound is now their whole voice, the
+# "Freakshow" preset)
+DEATH_EFFECT_PRESETS = ()
+
+
+def death_effect_preset(character_name):
+    """The presets.json entry for this NPC's death calls' own effects, or None."""
+    group = (get_npc_data(character_name) or {}).get("group_name") or ""
+    for pattern, preset in DEATH_EFFECT_PRESETS:
+        if pattern.search(group):
+            return preset
+    return None
+
+
+# Standard death calls: every NPC's death calls are made from one recording
+# of each cry per gender (with the NPC's own effects on top) instead of being
+# recorded for each NPC.  They live in clip_lib/_death_calls/<Male|Female>/,
+# named call1.wav to call4.wav in DEATH_CALLS order; "<file>.faded" next to
+# one says it already has the death-call fade.
+STANDARD_DEATH_CALL_FOLDER = "_death_calls"
+
+
+def standard_death_call(gender, text):
+    """(path, already faded) of the standard recording of this cry, or None."""
+    if not is_death_call(text):
+        return None
+    folder = "Female" if gender == "Female" else "Male"  # no gender: Male
+    path = os.path.join(
+        clip_library_dir(), STANDARD_DEATH_CALL_FOLDER, folder,
+        "call%d.wav" % (DEATH_CALLS.index(text.strip()) + 1),
+    )
+    if not os.path.exists(path):
+        return None
+    return path, os.path.exists(path + ".faded")
+
+
+def death_accent(tag):
+    """The directions for a death call, from the usual ones."""
+    for usual, dying in DEATH_ACCENTS.items():
+        tag = tag.replace(usual, dying)
+    return tag
 
 
 def is_death_call(text):

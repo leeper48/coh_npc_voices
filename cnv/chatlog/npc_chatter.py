@@ -68,8 +68,9 @@ else:
 ONE_VOICE_AT_A_TIME = True
 # channels for death calls, which play over dialog and over each other
 SFX_CHANNELS = 4
-# robots' death calls play this loud (1.0 is normal)
-ROBOT_DEATH_CALL_VOLUME = 0.7
+# death calls play as loud as the Death Call Volume slider says (60% to
+# start: they play over dialog), robots' quieter again
+# (settings.playback_volume)
 # setting up a death call's first recording can find the window busy: tries
 SFX_SETUP_TRIES = 6
 
@@ -292,8 +293,7 @@ class TightTTS(threading.Thread):
             pygame.time.wait(50)  # milliseconds
         channel = pair[0] if not pair[0].get_busy() else pair[1]
         sound = pygame.mixer.Sound(file=wav_fn)
-        if volume != 1.0:
-            sound.set_volume(max(0.0, min(1.0, volume)))
+        sound.set_volume(max(0.0, min(1.0, volume * settings.get_volume(settings.MASTER_VOLUME_KEY))))
         channel.play(sound)
         self.overlap_from = time.time() + sound.get_length() * (1.0 - LINE_OVERLAP)
 
@@ -320,9 +320,9 @@ class TightTTS(threading.Thread):
         sound = pygame.mixer.Sound(file=wav_fn)
         if volume is None:
             volume = self.line_volume
-        if volume != 1.0:
-            # quieter than the rest (zone-wide chat, say)
-            sound.set_volume(max(0.0, min(1.0, volume)))
+        # some lines are quieter than the rest (zone-wide chat, say); all
+        # follow the Master Volume slider
+        sound.set_volume(max(0.0, min(1.0, volume * settings.get_volume(settings.MASTER_VOLUME_KEY))))
         channel.queue(sound)
         log.debug('[TightTTS.play()] Play Complete')
 
@@ -581,9 +581,12 @@ class TightTTS(threading.Thread):
         """On a free effects channel, or the one that has played longest."""
         try:
             sound = pygame.mixer.Sound(file=wav_fn)
-            if name and settings.is_robot(name):
-                # the robot effects make a death call harsh: quieter
-                sound.set_volume(ROBOT_DEATH_CALL_VOLUME)
+            # it is a death call: Master Volume x Death Call Volume (x the
+            # robots' and some groups' own)
+            volume = settings.get_volume(settings.MASTER_VOLUME_KEY) * settings.get_volume(
+                settings.DEATH_CALL_VOLUME_KEY
+            ) * settings.death_call_volume_factor(name)
+            sound.set_volume(volume)
             channel = next((c for c in self.sfx_channels if not c.get_busy()), None)
             if channel is None:
                 channel = self.sfx_channels[self.sfx_next % len(self.sfx_channels)]
@@ -1128,14 +1131,42 @@ class LogStream:
             self.ssay("User name not detected")
             log.warning("Could NOT find hero name.. good luck.")
 
+    def names_not_to_filter(self, dialog):
+        """Player and character names in this line ("Alex Hellcat" isn't rude)."""
+        names = []
+        try:
+            names = list(self.combat_lines.player_names())
+        except Exception as err:
+            log.debug('No player names to keep: %s', err)
+        if self.hero and self.hero.name:
+            names.append(self.hero.name)
+        # a pet follows its owner: "Following <owner>."
+        found = re.match(r"^Following (.+?)\.?$", dialog or "")
+        if found:
+            names.append(found.group(1))
+        return sorted({n for n in names if n and n in dialog}, key=len, reverse=True)
+
     def profanity_filter(self, dialog):
         if settings.get_toggle(settings.taggify("Filter Profanity"), "on"):
             log.debug(f'Applying profanity filter to {dialog}')
-            dialog = profanity.censor(dialog, "*")
+            kept = {}
+            for i, name in enumerate(self.names_not_to_filter(dialog)):
+                mark = f"QQNAME{i}QQ"
+                kept[mark] = name
+                dialog = dialog.replace(name, mark)
+            # a word is always replaced by the same stand-in, so the line is
+            # the same each time and its recording is used again, not paid
+            # for again
+            words = re.findall(r"[\w'-]+", dialog)
+            censored = profanity.censor(dialog, "*")
+            pick = random.Random(" ".join(
+                w for w in words if profanity.contains_profanity(w)
+            ).lower())
+            dialog = censored
             while "****" in dialog:
                 log.info('** Profanity detected **')
                 # lets make this a little more fun
-                dialog = dialog.replace("****", random.choice([
+                dialog = dialog.replace("****", pick.choice([
                     "barnacles",
                     "blazes",
                     "butt",
@@ -1162,6 +1193,8 @@ class LogStream:
                     "what the fluff",
                     "witch",
                 ]), 1)
+            for mark, name in kept.items():
+                dialog = dialog.replace(mark, name)
         return dialog
 
     def gamerspeak_expansion(self, dialog):
@@ -1371,6 +1404,44 @@ class LogStream:
         
         return self.caption_speaker, dialog
 
+    # what pets say to a pet command: a bind that gives the command over and
+    # over has every pet answer every time
+    PET_REPLY = re.compile(
+        r"^(?:Following .+|Entering \w+ mode|Attacking.*|Going to .+|Staying.*|Defending .+"
+        r"|Executing attack order.*|Attack order received|By your command)[.!]?$", re.I
+    )
+    PET_REPLY_REST_SECONDS = 30
+    # an NPC nobody knows takes the group of known villains speaking within
+    # this many seconds of them (a fight's first lines come before its
+    # combat lines)
+    SPEAKERS_WINDOW_SECONDS = 15
+
+    def pet_reply_is_repeat(self, speaker, dialog):
+        """
+        A pet's answer to a command isn't spoken again until no pet has given
+        it for PET_REPLY_REST_SECONDS: one pet answers each command, and a
+        bind giving the same command over and over is heard every 30 s at most.
+        """
+        line = (dialog or "").strip()
+        if not self.PET_REPLY.match(line):
+            return False
+        if not hasattr(self, "pet_said"):
+            self.pet_said = {}
+        now = time.time()
+        if now - self.pet_said.get(line.lower(), -self.PET_REPLY_REST_SECONDS) < self.PET_REPLY_REST_SECONDS:
+            return True
+        self.pet_said[line.lower()] = now
+        return False
+
+    def in_this_fight(self, name):
+        """A name several groups share ("Guardian") as the one met: "Guardian (Rikti)"."""
+        try:
+            if name in settings.SAME_NAME_NPCS:
+                return self.combat_lines.same_name(name)
+        except Exception as err:
+            log.warning('Could not place %s in this fight: %s', name, err)
+        return name
+
     def learn_villain_group(self, speaker, dialog="", enemy=False):
         """
         An NPC the game data has no group for (or only a placeholder rank's)
@@ -1397,14 +1468,55 @@ class LogStream:
                 return
             if not enemy and not settings.sounds_like_villain(speaker, dialog):
                 return
-            group = self.combat_lines.current_group()
-            if group and data is not None and data.get("group_name") == group:
+            group = self.combat_lines.current_group() or self.speakers_group()
+            if not group:
+                # the first lines of a fight come before its combat lines:
+                # the known villains speaking with them may still place them
+                now = time.time()
+                self.unplaced_speakers = [
+                    (t, s, d, e) for t, s, d, e in getattr(self, "unplaced_speakers", [])
+                    if now - t <= self.SPEAKERS_WINDOW_SECONDS and s != speaker
+                ] + [(now, speaker, dialog, enemy)]
                 return
-            if group:
-                settings.learn_group(speaker, group)
-                log.info('%s speaks while you fight %s: giving them that group', speaker, group)
+            if data is not None and data.get("group_name") == group:
+                return
+            settings.learn_group(speaker, group)
+            log.info('%s speaks while you fight %s: giving them that group', speaker, group)
         except Exception as err:
             log.warning('Could not learn a group for %s: %s', speaker, err)
+
+    def note_known_speaker(self, speaker):
+        """
+        A villain the game data places speaking: their group, for
+        speakers_group(), and a second look at anyone just before them who
+        couldn't be placed.
+        """
+        try:
+            if not settings.group_is_known(speaker):
+                return
+            group = (settings.get_npc_data(speaker) or {}).get("group_name")
+            if not group or group.startswith("(") or settings.FRIENDLY_GROUP_PATTERN.search(group):
+                return
+            now = time.time()
+            self.known_speakers = [
+                (t, g) for t, g in getattr(self, "known_speakers", [])
+                if now - t <= self.SPEAKERS_WINDOW_SECONDS
+            ] + [(now, group)]
+            waiting, self.unplaced_speakers = getattr(self, "unplaced_speakers", []), []
+            for t, other, dialog, enemy in waiting:
+                if now - t <= self.SPEAKERS_WINDOW_SECONDS:
+                    self.learn_villain_group(other, dialog, enemy)
+        except Exception as err:
+            log.warning('Could not note the group of %s: %s', speaker, err)
+
+    def speakers_group(self):
+        """The group of the known villains who spoke in the last few seconds, or None."""
+        now = time.time()
+        recent = [g for t, g in getattr(self, "known_speakers", []) if now - t <= self.SPEAKERS_WINDOW_SECONDS]
+        if not recent:
+            return None
+        group = max(set(recent), key=recent.count)
+        return group if recent.count(group) / float(len(recent)) >= 0.6 else None
 
     def channel_messager(self, lstring, line_string: str):
         """
@@ -1446,6 +1558,16 @@ class LogStream:
                 # stops, and "Sgt Major" isn't the "Sgt. Major" of the game
                 # data (no group, so no accent)
                 speaker = said.split(':', 1)[0].strip() or speaker
+                speaker = self.in_this_fight(speaker)
+                if dialog and re.match(r"^Following .+?\.?$", dialog.strip()):
+                    # a pet following its owner says "Following you.": one
+                    # recording a pet, whichever character it follows
+                    dialog = "Following you."
+                elif dialog and re.match(r"^Attacking .+?[.!]?$", dialog.strip()):
+                    # and not who it's attacking: one recording, not one an enemy
+                    dialog = "Attacking."
+                elif dialog and re.match(r"^Executing attack order on .+?[.!]?$", dialog.strip()):
+                    dialog = "Executing attack order."
             if dialog:
                 dialog = self.gamerspeak_expansion(dialog)
             if dialog and guide['name'] == 'player' and settings.get_toggle(
@@ -1478,8 +1600,13 @@ class LogStream:
                 log.info('Muted NPC, not speaking: %s', speaker)
                 return
 
+            if channel == 'NPC' and speaker and dialog and self.pet_reply_is_repeat(speaker, dialog):
+                log.info('Pet reply heard already, not speaking: %s: %s', speaker, dialog)
+                return
+
             if channel == 'NPC' and speaker and dialog:
                 self.learn_villain_group(speaker, dialog)
+                self.note_known_speaker(speaker)
 
             if speaker not in ['__self__'] and dialog and dialog.strip():
                 # log.info(f"Speaking: [{channel}] {speaker}: {dialog}")
@@ -1694,6 +1821,7 @@ Ten missions, ends in fight against AV Vandal'''
                                 line_string, self.hero.name if self.hero else None
                             )
                             if death:
+                                death = (self.in_this_fight(death[0]),) + tuple(death[1:])
                                 self.learn_villain_group(death[0], enemy=True)
                                 log.info('Death call: %s: %s', death[0], death[1])
                                 self.speaking_queue.put((death[0], death[1], "npc", 1.0))

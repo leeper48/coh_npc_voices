@@ -44,12 +44,6 @@ TOGGLES = [
 ]
 
 
-class MasterVolume(ctk.CTkFrame):
-    """
-    Frame to provide widgets and persistence logic for a global volume control.  
-    This is for playback volume.
-    """
-
 class EngineAuthentication(ctk.CTkTabview):
     """
     Collects tabs for configuring authentication for each of the TTS engines.  The 
@@ -349,7 +343,6 @@ class ConfigurationTab(tk.Frame):
         light, dark = ctk.ThemeManager.theme["CTkFrame"]["fg_color"]
         self.configure(bg=dark if ctk.get_appearance_mode() == "Dark" else light)
         
-        # MasterVolume(self).pack(side="top", fill="x")
         DirectoryChoices(self).pack(side="top", fill="x")
 
         ChannelToEngineMap(self).pack(side="top", fill="x")
