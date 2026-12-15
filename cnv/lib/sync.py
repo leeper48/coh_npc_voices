@@ -3,7 +3,7 @@ Keeps Sidekick's own data the same on more than one PC, through a folder
 that a cloud drive (Google Drive for desktop, say) keeps in step.
 
 What is shared: the voices picked (voices.db), the recorded lines (the npc,
-player and system folders of the clip library, and _death_calls), the settings (config.json,
+player and system folders of the clip library, _death_calls and _countdown), the settings (config.json,
 apart from the entries that belong to one PC), the service keys, the
 shorthand list and the ElevenLabs count.
 
@@ -62,8 +62,8 @@ SHARED_FILES = (
 LOCAL_CONFIG_KEYS = ("logdir", "clip_library_dir", "sync_dir")
 # the parts of the clip library that are shared: not the set-aside folders,
 # but the standard death calls every NPC's are made from (without them a PC
-# would record its own)
-CLIP_FOLDERS = ("npc", "player", "system", "_death_calls")
+# would record its own), and the crash countdown's numbers
+CLIP_FOLDERS = ("npc", "player", "system", "_death_calls", "_countdown")
 CLIPS_BEFORE = "_before_sync"
 
 # where to look when config.json doesn't say
