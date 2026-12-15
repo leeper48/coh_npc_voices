@@ -59,7 +59,7 @@ SHARED_FILES = (
     "npc_groups_learned.json",
 )
 # entries of config.json that belong to one PC and are never shared
-LOCAL_CONFIG_KEYS = ("logdir", "clip_library_dir", "sync_dir")
+LOCAL_CONFIG_KEYS = ("logdir", "clip_library_dir", "sync_dir", "binds_dir")
 # the parts of the clip library that are shared: not the set-aside folders,
 # but the standard death calls every NPC's are made from (without them a PC
 # would record its own), and the crash countdown's numbers

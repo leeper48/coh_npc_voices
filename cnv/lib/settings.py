@@ -1139,15 +1139,16 @@ GROUP_VOICES = (
 # NPCs whose name says which voice suits them, before their group's list:
 # (pattern on the name, voice names as in GROUP_VOICES).
 NAME_VOICES = (
-    # the Carnival's Strongmen: hoarse, deep, with a native French accent
-    (re.compile(r"\bstrongm[ae]n\b", re.I), ("LaRauque",)),
+    # the Carnival's Strongmen: deep and gruff, asked for a French accent
+    # (LaRauque, their first voice, left the voice library)
+    (re.compile(r"\bstrongm[ae]n\b", re.I), ("Mossbeard",)),
 )
 
 # Voices from ElevenLabs' voice library that are used without being added to
 # the account: (voice name, voice id, gender).  They are offered with the
 # account's own voices.
 LIBRARY_VOICES = (
-    ("LaRauque - Hoarse, Deep, and Dramatic", "LifjXiNLcYfyYJD8PCDT", "Male"),
+    ("Mossbeard - The God of the Wild", "bFrjFL4nlpeYNwNRhXxq", "Male"),
     ("Oolong - Chinese Accented English", "Qc0X0JnOfc5XzetLVusF", "Male"),
     ("Taro - Upbeat, Youthful and Friendly", "UznIBkKIQe3ZG2tGydre", "Male"),
     ("Kei - Calm, Raspy and Youthful", "qjx83Y0UcERgVPICvVpl", "Male"),

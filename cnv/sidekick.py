@@ -181,6 +181,9 @@ def main():
     from cnv.lib import cursor_lock, sentinel
     cursor_lock.start()
     sentinel.start()
+    # Alt+End turns the camera snap on W off, PageUp back on (config "binds_dir")
+    from cnv.lib import camera_snap
+    camera_snap.start()
 
     # The window runs on Tk's own main loop, with this done every TICK_MS.
     # (It used to be a loop of root.update() calls; a thread that needs the

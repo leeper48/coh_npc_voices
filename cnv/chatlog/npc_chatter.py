@@ -21,7 +21,7 @@ from rich.panel import Panel
 import cnv.lib.settings as settings
 from cnv.lib.combat_lines import CombatLines
 from cnv.database import db_lock
-from cnv.lib import crash_warning, ui_thread
+from cnv.lib import crash_warning, login_binds, ui_thread
 import pygame
 import pythoncom
 from pedalboard.io import AudioFile
@@ -1859,6 +1859,10 @@ Ten missions, ends in fight against AV Vandal'''
                         # a power that crashes: a warning just before
                         if catch_up_until is None:
                             crash_warning.observe(line_string, self.ssay)
+                            # logged in: load the character's binds
+                            login_binds.observe(
+                                line_string, login=bool(self.RESPEC_LOGIN.match(line_string))
+                            )
 
                         # if the first word starts with [, it is a channel indicator.  Send this off to channel_messager and move on.
                         if lstring[0][0] == "[":

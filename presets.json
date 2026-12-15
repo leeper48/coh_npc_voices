@@ -16,7 +16,7 @@
                 "bands": "40",
                 "bandwidth": "0.5",
                 "bandpass_filter_order": "3",
-                "mix": "0.8"
+                "mix": "0.6"
             },
             {
                 "name": "RingMod",
@@ -117,7 +117,7 @@
                 "bands": "40",
                 "bandwidth": "0.5",
                 "bandpass_filter_order": "3",
-                "mix": "0.8"
+                "mix": "0.6"
             },
             {
                 "name": "RingMod",

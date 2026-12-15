@@ -9,6 +9,13 @@ game can't carry it onto another monitor and click in another program.
 - The Lock Cursor button on the Character tab turns it on or off.
 - RB also brings City of Heroes to the front and puts the cursor at the top
   middle of the main screen, out of the way (each its own switch).
+- Letting go of the right stick after a camera pan puts the cursor there too
+  (its own switch; not while LT is held).
+- While the right stick pans, the cursor is held in a small square where it
+  was, so it never reaches an edge (its own switch; not while LT is held).
+- Holding RB and moving the right stick turns the camera snap on W off
+  (Alt+End, see camera_snap), once: not again until PageUp (or Ctrl+F, or a
+  new game window) has turned it back on (its own switch).
 - A short, bright double blip plays when it locks, a low falling tone when
   it frees (only when it changes).
 
@@ -39,7 +46,86 @@ CTRL_HOTKEY_ID = 0x434D
 RB_TOGGLE = "Lock Cursor With RB"
 FRONT_TOGGLE = "RB Brings Game to Front"
 TOP_TOGGLE = "RB Moves Cursor to Top"
+STICK_TOGGLE = "Right Stick Release Moves Cursor to Top"
 GAME_EXE = "cityofheroes.exe"
+
+# The right stick, when it pans the camera (a controller program turning it
+# into mouse movement with a button held): let go of it and the cursor goes
+# to the top middle too, so the next pan starts from the same clear spot.
+# Not while LT is held, as that is a plain cursor (mouse mode).  Shares of
+# the stick's full travel.
+STICK_MOVED = 0.20       # past this it is panning
+STICK_CENTERED = 0.12    # under this it has been let go
+STICK_RELEASE = 0.15     # seconds let go before the move (a flick through
+                         # the middle while changing direction doesn't count)
+LT_HELD = 30             # of 255: LT pressed
+
+# While the right stick pans (City of Heroes in front, LT not held), the
+# cursor is kept in a PAN_BOX pixel square around where it was when the pan
+# began, so a long pan never carries it to an edge.
+PAN_BOX_TOGGLE = "Hold Cursor Still While Panning"
+PAN_BOX = 10
+
+# Orbiting the camera with RB held and the right stick turns the camera snap
+# on W off (camera_snap: the game's Alt+End), so W doesn't swing it back.
+# Sent once; not again until PageUp (the controller's Start) turns it on.
+# Right Alt, as the left Alt a controller program sends can go unseen by
+# the game; sent as scan codes, as the game reads them.
+RB_SNAP_OFF_TOGGLE = "RB Pan Turns Off W Camera Snap"
+SCAN_ALT = 0x38          # right Alt with the extended flag
+SCAN_END = 0x4F          # End (extended)
+KEY_GAP = 0.03           # seconds between the key events
+
+
+class _KeyInput(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _Input(ctypes.Structure):
+    class _U(ctypes.Union):
+        # big enough for the mouse member, which sets the size
+        _fields_ = [("ki", _KeyInput), ("pad", ctypes.c_byte * 32)]
+    _anonymous_ = ("u",)
+    _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+
+
+def _key(scan, up):
+    flags = 0x0008 | 0x0001 | (0x0002 if up else 0)   # SCANCODE | EXTENDEDKEY | KEYUP
+    event = _Input(type=1)                              # INPUT_KEYBOARD
+    event.ki = _KeyInput(0, scan, flags, 0, 0)
+    ctypes.windll.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_Input))
+
+
+VK_SHIFT, VK_CONTROL, VK_MENU, VK_PRIOR, VK_F = 0x10, 0x11, 0x12, 0x21, 0x46
+
+
+def _snap_back_pressed():
+    """
+    A key that turns the snap back on was pressed: PageUp on its own (the
+    controller's Start sends it too), or Ctrl+F (the key file loaded again).
+    """
+    def down(vk):
+        return bool(user32.GetAsyncKeyState(vk) & 0x8000)
+
+    def pressed(vk):   # down now, or since the last look
+        return bool(user32.GetAsyncKeyState(vk) & 0x8001)
+
+    if pressed(VK_PRIOR) and not (down(VK_SHIFT) or down(VK_CONTROL) or down(VK_MENU)):
+        return True
+    return down(VK_CONTROL) and pressed(VK_F)
+
+
+def _send_snap_off():
+    """Right Alt + End, as if typed."""
+    _key(SCAN_ALT, False)
+    time.sleep(KEY_GAP)
+    _key(SCAN_END, False)
+    time.sleep(KEY_GAP)
+    _key(SCAN_END, True)
+    time.sleep(KEY_GAP)
+    _key(SCAN_ALT, True)
+    log.info("RB pan: camera snap on W off (Alt+End)")
 
 MOD_WIN = 0x0008
 MOD_NOREPEAT = 0x4000
@@ -283,6 +369,52 @@ def _same(a, b):
     return (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom)
 
 
+def _stick_release(track, pad, now):
+    """
+    Follow one controller's right stick; when it is let go after a pan with
+    City of Heroes in front, the cursor goes to the top middle.  track is
+    [panning, time it came back to the middle], kept between calls.
+    """
+    if pad.bLeftTrigger > LT_HELD:
+        # mouse mode: the cursor is the player's
+        track[0], track[1] = False, 0.0
+        return
+    amount = max(abs(pad.sThumbRX), abs(pad.sThumbRY)) / 32767.0
+    if amount > STICK_MOVED:
+        track[0], track[1] = True, 0.0
+    elif track[0] and amount < STICK_CENTERED:
+        if not track[1]:
+            track[1] = now
+        elif now - track[1] >= STICK_RELEASE:
+            track[0], track[1] = False, 0.0
+            hwnd = _game_window()
+            if hwnd and user32.GetForegroundWindow() == hwnd:
+                cursor_to_top()
+
+
+def _stick_panning(pad, boxed):
+    """
+    The right stick is panning the camera: pushed past STICK_MOVED (or, once
+    the box is up, not yet back under STICK_CENTERED) with LT not held.
+    """
+    if pad.bLeftTrigger > LT_HELD:
+        return False
+    amount = max(abs(pad.sThumbRX), abs(pad.sThumbRY)) / 32767.0
+    return amount > (STICK_CENTERED if boxed else STICK_MOVED)
+
+
+def _pan_box_around_cursor():
+    point = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(point))
+    # around the cursor, but all on the screen it is on (the top middle,
+    # where RB puts it, is at the very edge)
+    screen = _main_screen()
+    half = PAN_BOX // 2
+    left = min(max(point.x - half, screen.left), screen.right - PAN_BOX)
+    top = min(max(point.y - half, screen.top), screen.bottom - PAN_BOX)
+    return wintypes.RECT(left, top, left + PAN_BOX, top + PAN_BOX)
+
+
 def _run():
     # real pixels, whatever the display scaling, so the rectangles match
     try:
@@ -313,6 +445,14 @@ def _run():
     current = wintypes.RECT()
     was_locked = False
     rb_on, rb_front, rb_top, rb_checked = True, True, True, 0.0
+    stick_top = box_on = rb_snap_off = True
+    # the game window in which RB turned the snap off, until PageUp (or
+    # Ctrl+F, or a new game window) turns it back on; None while it is on
+    snap_off_in = None
+    # the square the cursor is held in while panning, or None
+    pan_box = None
+    # pad ->[panning, monotonic time the stick came back to the middle]
+    stick = {}
 
     while True:
         while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_REMOVE):
@@ -325,9 +465,17 @@ def _run():
             rb_on = settings.get_toggle(settings.taggify(RB_TOGGLE), "on")
             rb_front = settings.get_toggle(settings.taggify(FRONT_TOGGLE), "on")
             rb_top = settings.get_toggle(settings.taggify(TOP_TOGGLE), "on")
+            stick_top = settings.get_toggle(settings.taggify(STICK_TOGGLE), "on")
+            box_on = settings.get_toggle(settings.taggify(PAN_BOX_TOGGLE), "on")
+            rb_snap_off = settings.get_toggle(settings.taggify(RB_SNAP_OFF_TOGGLE), "on")
         # locking needs a key to unlock with; bringing the game up doesn't
         rb_lock = rb_on and key_works.is_set()
-        if get_state is not None and (rb_lock or rb_front or rb_top):
+        panning = False
+        if snap_off_in is not None:
+            hwnd = _game_window()
+            if hwnd != snap_off_in or (user32.GetForegroundWindow() == hwnd and _snap_back_pressed()):
+                snap_off_in = None
+        if get_state is not None and (rb_lock or rb_front or rb_top or stick_top or box_on or rb_snap_off):
             # an empty controller slot is slow to ask about: only now and then
             pads = range(4) if now >= next_scan else sorted(connected)
             if now >= next_scan:
@@ -337,9 +485,14 @@ def _run():
                 if get_state(pad, ctypes.byref(state)) != 0:
                     connected.discard(pad)
                     held.pop(pad, None)
+                    stick.pop(pad, None)
                     continue
                 connected.add(pad)
-                down = bool(state.Gamepad.wButtons & XINPUT_RB)
+                if stick_top:
+                    _stick_release(stick.setdefault(pad, [False, 0.0]), state.Gamepad, now)
+                if box_on and _stick_panning(state.Gamepad, pan_box is not None):
+                    panning = True
+                down =bool(state.Gamepad.wButtons & XINPUT_RB)
                 if down and not held.get(pad):
                     if rb_lock:
                         set_locked(True)
@@ -349,16 +502,44 @@ def _run():
                     elif rb_top:
                         cursor_to_top()
                 held[pad] = down
+                # RB held and the right stick moved: turn the W camera snap
+                # off, once, until PageUp turns it back on
+                if down and rb_snap_off and snap_off_in is None \
+                        and max(abs(state.Gamepad.sThumbRX), abs(state.Gamepad.sThumbRY)) / 32767.0 > STICK_MOVED:
+                    hwnd = _game_window()
+                    if hwnd and user32.GetForegroundWindow() == hwnd:
+                        snap_off_in = hwnd
+                        # forget PageUp / F presses from before this
+                        user32.GetAsyncKeyState(VK_PRIOR)
+                        user32.GetAsyncKeyState(VK_F)
+                        threading.Thread(target=_send_snap_off, name="snap off", daemon=True).start()
 
-        screen = _main_screen()
+        if panning:
+            hwnd = _game_window()
+            panning = bool(hwnd) and user32.GetForegroundWindow() == hwnd
+        if panning:
+            # held in a small square, put back if anything clears it
+            if pan_box is None:
+                pan_box = _pan_box_around_cursor()
+            user32.GetClipCursor(ctypes.byref(current))
+            if not _same(current, pan_box):
+                user32.ClipCursor(ctypes.byref(pan_box))
+            time.sleep(TICK)
+            continue
+        if pan_box is not None:
+            pan_box = None
+            user32.ClipCursor(None)
+            # (the lock, when on, is put back just below)
+
+        area = _main_screen()
         if locked.is_set():
             user32.GetClipCursor(ctypes.byref(current))
-            if not _inside(current, screen):
-                user32.ClipCursor(ctypes.byref(screen))
+            if not _inside(current, area):
+                user32.ClipCursor(ctypes.byref(area))
             was_locked = True
         elif was_locked:
             user32.GetClipCursor(ctypes.byref(current))
-            if _same(current, screen):
+            if _same(current, area):
                 user32.ClipCursor(None)
             was_locked = False
 
