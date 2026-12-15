@@ -11,7 +11,9 @@ small bind files in a "wcam" folder beside them:
 
 and points the key file's Alt+End at its own _off file.  So in the game Alt+End
 turns the snap off (pressing it again keeps it off), and PageUp, besides what
-it always does, turns it back on.
+it always does, turns it back on.  PageUp also gets camturn at its end, so it
+swings the camera behind at once (switch: "PageUp Snaps Camera Behind").
+F14 is bound to camturn alone, for Sidekick to press when RB is.
 
 Every few seconds the folder is looked over, so a new character's key file
 (copied from another) is set up as soon as it is saved: loading it in the
@@ -35,6 +37,8 @@ import cnv.lib.settings as settings
 log = logging.getLogger(__name__)
 
 TOGGLE = "Alt+End Turns Off W Camera Snap"
+# PageUp (which turns the snap back on) also swings the camera behind at once
+PAGEUP_TOGGLE = "PageUp Snaps Camera Behind"
 FOLDER_KEY = "binds_dir"
 SUBFOLDER = "wcam"
 BACKUP = "backup"
@@ -43,10 +47,17 @@ SETTLE = 2.0         # a file changed this recently may still be being written
 # Alt+End: free in the game's binds, and clear of keys other programs (an
 # AutoHotkey script, say) often take for themselves, as Alt+W was
 SWITCH_KEY = "ALT+END"
+# a key that only swings the camera behind: Sidekick presses it when RB is
+# pressed (cursor_lock).  F14: no keyboard has it, so nothing else binds it.
+SNAP_KEY = "F14"
+# keys this once used for that: their camturn line is taken out again
+OLD_SNAP_KEYS = ("CTRL+HOME",)
 # keys this once used: given back ("nop") when they still load an _off file
 OLD_SWITCH_KEYS = ("ALT+W",)
 
 _seen = {}           # key file -> its modified time when last looked at
+MAX_BIND = 255       # the longest command the game takes in one bind
+_too_long = set()    # key files whose PageUp has no room for camturn
 
 
 def _binds_dir():
@@ -128,7 +139,19 @@ def _one(path, wcam):
     _, w = _bind(lines, "W")
     if not _has_camturn(w):
         return
-    _, page = _bind(lines, "PAGEUP")
+    page_at, page = _bind(lines, "PAGEUP")
+    # (not a "+" bind: those run again as the key comes up)
+    if page and not page.lstrip().startswith("+") and not _has_camturn(page) \
+            and settings.get_toggle(settings.taggify(PAGEUP_TOGGLE), "on"):
+        # PageUp turns the snap back on: swing the camera behind right away
+        if len(page + "$$camturn$$" + load_on) <= MAX_BIND:
+            page = page + "$$camturn"
+            # only the copy the game uses (the last), the line as it was
+            lines[page_at] = re.sub(r'"\s*$', '$$camturn"', lines[page_at], count=1)
+            changed = True
+        elif path not in _too_long:
+            _too_long.add(path)
+            log.info("Camera snap: PageUp in %s is too long to add camturn", os.path.basename(path))
 
     off = ['W "%s"' % _without_camturn(w),
            'PAGEUP "%s"' % ((page + "$$" + load_on) if page else load_on)]
@@ -140,6 +163,12 @@ def _one(path, wcam):
             _write(target, rows, "\r\n")
 
     changed |= _set(lines, SWITCH_KEY, "bindloadfilesilent " + off_file)
+    changed |= _set(lines, SNAP_KEY, "camturn")
+    for old in OLD_SNAP_KEYS:
+        stale = '%s "camturn"' % old
+        if any(line.lower() == stale.lower() for line in lines):
+            lines[:] = [line for line in lines if line.lower() != stale.lower()]
+            changed = True
     for old in OLD_SWITCH_KEYS:
         _, command = _bind(lines, old)
         if command and command.lower().startswith("bindloadfilesilent ") and command.lower().endswith("_off.txt"):

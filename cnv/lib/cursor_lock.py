@@ -75,6 +75,16 @@ RB_SNAP_OFF_TOGGLE = "RB Pan Turns Off W Camera Snap"
 SCAN_ALT = 0x38          # right Alt with the extended flag
 SCAN_END = 0x4F          # End (extended)
 KEY_GAP = 0.03           # seconds between the key events
+# Pressing RB swings the camera behind the character: F14, which camera_snap
+# binds to camturn in each key file.  No keyboard has F14, so no character
+# binds it otherwise, and on one without the bind it does nothing.  (Ctrl+Home
+# did not: a character without that bind got plain Home, often first person.)
+RB_SNAP_TOGGLE = "RB Snaps Camera Behind"
+# only a quick tap snaps (on letting go): RB held this long, or used to pan
+# with the right stick, doesn't
+RB_TAP = 0.5
+SCAN_F14 = 0x65
+WAIT_FRONT = 1.0         # how long to wait for the game to come forward
 
 
 class _KeyInput(ctypes.Structure):
@@ -90,8 +100,9 @@ class _Input(ctypes.Structure):
     _fields_ = [("type", wintypes.DWORD), ("u", _U)]
 
 
-def _key(scan, up):
-    flags = 0x0008 | 0x0001 | (0x0002 if up else 0)   # SCANCODE | EXTENDEDKEY | KEYUP
+def _key(scan, up, extended=True):
+    # SCANCODE | EXTENDEDKEY | KEYUP
+    flags = 0x0008 | (0x0001 if extended else 0) | (0x0002 if up else 0)
     event = _Input(type=1)                              # INPUT_KEYBOARD
     event.ki = _KeyInput(0, scan, flags, 0, 0)
     ctypes.windll.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_Input))
@@ -126,6 +137,22 @@ def _send_snap_off():
     time.sleep(KEY_GAP)
     _key(SCAN_ALT, True)
     log.info("RB pan: camera snap on W off (Alt+End)")
+
+
+def _send_snap_behind():
+    """F14, once the game is in front (RB may have just brought it)."""
+    give_up = time.monotonic() + WAIT_FRONT
+    while True:
+        hwnd = _game_window()
+        if hwnd and user32.GetForegroundWindow() == hwnd:
+            break
+        if time.monotonic() >= give_up:
+            return
+        time.sleep(0.05)
+    _key(SCAN_F14, False, extended=False)
+    time.sleep(KEY_GAP)
+    _key(SCAN_F14, True, extended=False)
+
 
 MOD_WIN = 0x0008
 MOD_NOREPEAT = 0x4000
@@ -445,7 +472,8 @@ def _run():
     current = wintypes.RECT()
     was_locked = False
     rb_on, rb_front, rb_top, rb_checked = True, True, True, 0.0
-    stick_top = box_on = rb_snap_off = True
+    stick_top = box_on = rb_snap_off = rb_snap = True
+    rb_tap = {}          # pad -> when RB went down, while it may still be a tap
     # the game window in which RB turned the snap off, until PageUp (or
     # Ctrl+F, or a new game window) turns it back on; None while it is on
     snap_off_in = None
@@ -468,6 +496,7 @@ def _run():
             stick_top = settings.get_toggle(settings.taggify(STICK_TOGGLE), "on")
             box_on = settings.get_toggle(settings.taggify(PAN_BOX_TOGGLE), "on")
             rb_snap_off = settings.get_toggle(settings.taggify(RB_SNAP_OFF_TOGGLE), "on")
+            rb_snap = settings.get_toggle(settings.taggify(RB_SNAP_TOGGLE), "on")
         # locking needs a key to unlock with; bringing the game up doesn't
         rb_lock = rb_on and key_works.is_set()
         panning = False
@@ -475,7 +504,7 @@ def _run():
             hwnd = _game_window()
             if hwnd != snap_off_in or (user32.GetForegroundWindow() == hwnd and _snap_back_pressed()):
                 snap_off_in = None
-        if get_state is not None and (rb_lock or rb_front or rb_top or stick_top or box_on or rb_snap_off):
+        if get_state is not None and (rb_lock or rb_front or rb_top or stick_top or box_on or rb_snap_off or rb_snap):
             # an empty controller slot is slow to ask about: only now and then
             pads = range(4) if now >= next_scan else sorted(connected)
             if now >= next_scan:
@@ -501,11 +530,19 @@ def _run():
                         game_to_front(then_top=rb_top)
                     elif rb_top:
                         cursor_to_top()
+                    rb_tap[pad] = now      # a tap, unless held or used to pan
+                stick_out = max(abs(state.Gamepad.sThumbRX), abs(state.Gamepad.sThumbRY)) / 32767.0
+                if down and stick_out > STICK_MOVED:
+                    rb_tap.pop(pad, None)
+                if not down and held.get(pad):
+                    # RB let go: a quick tap swings the camera behind
+                    pressed = rb_tap.pop(pad, None)
+                    if rb_snap and pressed is not None and now - pressed < RB_TAP and _game_window():
+                        threading.Thread(target=_send_snap_behind, name="snap behind", daemon=True).start()
                 held[pad] = down
                 # RB held and the right stick moved: turn the W camera snap
                 # off, once, until PageUp turns it back on
-                if down and rb_snap_off and snap_off_in is None \
-                        and max(abs(state.Gamepad.sThumbRX), abs(state.Gamepad.sThumbRY)) / 32767.0 > STICK_MOVED:
+                if down and rb_snap_off and snap_off_in is None and stick_out > STICK_MOVED:
                     hwnd = _game_window()
                     if hwnd and user32.GetForegroundWindow() == hwnd:
                         snap_off_in = hwnd

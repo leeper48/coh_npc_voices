@@ -44,6 +44,8 @@ TOGGLES = [
     ("Hold Cursor Still While Panning", "on"),
     ("Alt+End Turns Off W Camera Snap", "on"),
     ("RB Pan Turns Off W Camera Snap", "on"),
+    ("RB Snaps Camera Behind", "on"),
+    ("PageUp Snaps Camera Behind", "on"),
     ("Load Binds With Ctrl+F at Login", "off"),
     ("Smart Sentinel Button", "on"),
     ("Speak Zone Events", "on"),

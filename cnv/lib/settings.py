@@ -1359,10 +1359,19 @@ NARRATOR_DIRECTIONS = {
 }
 
 
+# NPCs read their own way, whatever group the game files them under (the
+# game puts Sam the Bartender with Crey, which made him a hard-nosed guard).
+CHARACTER_DIRECTIONS = {
+    "Sam the Bartender": "[warm, friendly, cheerful neighborhood bartender] ",
+}
+
+
 def get_accent_tag(character_name, group_name=None, voice_name=None):
     """The directions put in front of an NPC's line: accent, then delivery."""
     if character_name in NARRATOR_DIRECTIONS:
         return NARRATOR_DIRECTIONS[character_name]
+    if character_name in CHARACTER_DIRECTIONS:
+        return CHARACTER_DIRECTIONS[character_name]
     accent = voice_accent(voice_name, get_accent(character_name, group_name))
     delivery = ENEMY_DELIVERY_TAG if is_enemy(character_name, group_name) else NPC_DELIVERY_TAG
     return accent_direction(accent) + delivery
