@@ -10,23 +10,25 @@ from cnv.engines.base import registry as engine_registry
 log = logging.getLogger(__name__)
 
 
+# (name, default).  The default is what the speech side does while nothing
+# is saved for it, so the box shows what is really in effect.
 TOGGLES = [
-    ("Acknowledge each win", "on"),
+    ("Acknowledge each win", "off"),
     ("Announce Speaker", "off"),
     ("Persist player chat", "on"),
-    ("Speak Buffs", "on"),
-    ("Speak Debuffs", "on"),
-    ("Speak Clues", "on"),
-    ("Speak Levelup", "on"),
-    ("Speak Recharges", "on"),
-    ("Speak Merits", "on"),
-    ("Speak Recipes", "on"),
-    ("Speak Badges", "on"),
-    ("Snark", "on"),
+    ("Speak Buffs", "off"),
+    ("Speak Debuffs", "off"),
+    ("Speak Clues", "off"),
+    ("Speak Levelup", "off"),
+    ("Speak Recharges", "off"),
+    ("Speak Merits", "off"),
+    ("Speak Recipes", "off"),
+    ("Speak Badges", "off"),
+    ("Snark", "off"),
     ("Filter Profanity", "on"),
     ("Gamerspeak Expansion", "on"),
     ("Fix Chat Typos", "on"),
-    ("Team Changes", "on"),
+    ("Team Changes", "off"),
     ("Speak Local", "on"),
     ("Speak Captions", "on"),
     ("Speak Team", "on"),
@@ -41,6 +43,7 @@ TOGGLES = [
     ("Smart Sentinel Button", "on"),
     ("Speak Zone Events", "on"),
     ("Speak Broadcast", "on"),
+    ("Crash Countdown", "on"),
 ]
 
 
@@ -257,7 +260,9 @@ class SpeakingToggles(ctk.CTkFrame):
 
             ctk.CTkCheckBox(
                 self,
-                command=self.toggle,
+                # a click saves this box only: saving them all would also
+                # save boxes never touched, as shown
+                command=lambda tag=tag: self.toggle(tag),
                 # shown in Title Case; saved under the name as it was
                 text=settings.title_case(toggle_name),
                 variable=self.toggles[tag],
@@ -268,11 +273,8 @@ class SpeakingToggles(ctk.CTkFrame):
             if column == COLUMN_COUNT - 1:
                 row_index += 1
 
-    def toggle(self, *args, **kwargs):
-        for tag in self.toggles:
-            value = self.toggles[tag].get()
-            settings.set_toggle(tag, value)
-        return
+    def toggle(self, tag):
+        settings.set_toggle(tag, self.toggles[tag].get())
 
 
 class DirectoryChoices(ctk.CTkFrame):

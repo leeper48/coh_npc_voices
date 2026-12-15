@@ -21,7 +21,7 @@ from rich.panel import Panel
 import cnv.lib.settings as settings
 from cnv.lib.combat_lines import CombatLines
 from cnv.database import db_lock
-from cnv.lib import ui_thread
+from cnv.lib import crash_warning, ui_thread
 import pygame
 import pythoncom
 from pedalboard.io import AudioFile
@@ -1852,7 +1852,13 @@ Ten missions, ends in fight against AV Vandal'''
                         named = self.character_named(line_string, self.previous_line)
                         self.previous_line = line_string
                         if named:
+                            if self.hero and named != self.hero.name:
+                                crash_warning.cancel_all("another character")
                             self.change_character(named)
+
+                        # a power that crashes: a warning just before
+                        if catch_up_until is None:
+                            crash_warning.observe(line_string, self.ssay)
 
                         # if the first word starts with [, it is a channel indicator.  Send this off to channel_messager and move on.
                         if lstring[0][0] == "[":
