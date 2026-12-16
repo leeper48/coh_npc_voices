@@ -755,6 +755,42 @@ def _game_npc_data(character_name):
     return ALL_NPC.get(character_name)
 
 
+# NPCs the game sends as a pair of lines in the same second, under one name: a
+# woman says the first, a man answers (Pocket D's dancers: "No one has tried to
+# steal my purse ALL NIGHT!" then "Baby, you are all that AND a bag of
+# chips!").  The answer is filed under the second name, with its own voice.
+PAIRED_NPCS = {"Dancer": "Male Dancer"}
+# Each side is spread over this many voices, so the club sounds like more than
+# two dancers: a line always goes to the same one ("Dancer", "Dancer 2",
+# "Dancer 3"), picked from its words.
+PAIRED_VOICES = 3
+
+
+# Lines that always go to one dancer, whichever comes first in the pair
+# (ones not yet heard in a pair, given to the voices with fewest lines).
+PAIRED_LINES = {
+    "I love DJ Zero, don't you?": "Dancer 3",
+    "This club is so great! All my girlfriends try to get in!": "Dancer 3",
+    "Oooooh! I love this song!": "Dancer 3",
+    "Yeah! DJ Zero! You rock, man!": "Male Dancer 3",
+    "Hey, did you see that Arachnos talking to that Crey? This truly IS an interdimensional club!": "Male Dancer 3",
+    "I love it here! I see Skulls and I don't have to run away in fear": "Male Dancer 3",
+}
+
+
+def paired_variant(name, dialog):
+    """ "Dancer", "Baby, ..." -> "Dancer 2" """
+    words = re.sub(r"\s+", " ", dialog or "").strip()
+    if words in PAIRED_LINES:
+        return PAIRED_LINES[words]
+    pick = int(hashlib.sha256(words.encode()).hexdigest()[:6], 16) % PAIRED_VOICES
+    return name if pick == 0 else f"{name} {pick + 1}"
+
+
+def _paired_base(character_name):
+    return re.sub(r" \d+$", "", character_name or "")
+
+
 # An NPC with one of these words in its name is female whatever all_npcs.json
 # says ("Girlfriend From Hell" is recorded there as male).
 FEMALE_NPC_NAME_WORDS = ('girlfriend', 'succubus')
@@ -1534,6 +1570,10 @@ def guess_npc_gender(character_name, group_name=None):
     override = get_gender_override(character_name)
     if override:
         return override, "your correction"
+    if _paired_base(character_name) in PAIRED_NPCS:
+        return "Female", "first of a pair"
+    if _paired_base(character_name) in PAIRED_NPCS.values():
+        return "Male", "answer in a pair"
     if _has_word(character_name, FEMALE_NPC_NAME_WORDS):
         return "Female", "name contains girlfriend/succubus"
     if _has_word(group_name, FEMALE_NPC_GROUP_WORDS):
@@ -1549,6 +1589,10 @@ def get_npc_gender(character_name):
     override = get_gender_override(character_name)
     if override:
         return override
+    if _paired_base(character_name) in PAIRED_NPCS:
+        return "Female"
+    if _paired_base(character_name) in PAIRED_NPCS.values():
+        return "Male"
 
     if _has_word(character_name, FEMALE_NPC_NAME_WORDS):
         return "Female"

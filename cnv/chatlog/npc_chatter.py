@@ -1554,6 +1554,24 @@ class LogStream:
         group = max(set(recent), key=recent.count)
         return group if recent.count(group) / float(len(recent)) >= 0.6 else None
 
+    def paired_speaker(self, speaker, dialog=None):
+        """
+        "Dancer" twice in the same second is two dancers: the second line is
+        the man's answer, filed as "Male Dancer" (settings.PAIRED_NPCS).
+        Each side then has a few voices; the words pick one.
+        """
+        answer = settings.PAIRED_NPCS.get(speaker)
+        if not answer:
+            return speaker
+        now = getattr(self, "line_time", None)
+        first = getattr(self, "pair_opened", {})
+        self.pair_opened = first
+        if now and first.get(speaker) == now:
+            del first[speaker]
+            return settings.paired_variant(answer, dialog)
+        first[speaker] = now
+        return settings.paired_variant(speaker, dialog)
+
     def channel_messager(self, lstring, line_string: str):
         """
         All we know is that line_string starts with a [
@@ -1595,6 +1613,7 @@ class LogStream:
                 # data (no group, so no accent)
                 speaker = said.split(':', 1)[0].strip() or speaker
                 speaker = self.in_this_fight(speaker)
+                speaker = self.paired_speaker(speaker, dialog)
                 if dialog and re.match(r"^Following .+?\.?$", dialog.strip()):
                     # a pet following its owner says "Following you.": one
                     # recording a pet, whichever character it follows
@@ -1867,6 +1886,7 @@ Ten missions, ends in fight against AV Vandal'''
                         # if the first word starts with [, it is a channel indicator.  Send this off to channel_messager and move on.
                         if lstring[0][0] == "[":
                             log.debug('Invoking channel_messager()')
+                            self.line_time = f"{datestr} {timestr}"
                             self.channel_messager(lstring, line_string)
                             log.debug('Returned from channel_messager()')
                             continue
