@@ -4,6 +4,7 @@ Guess whether a one-word NPC name is a traditional girl's name.
 Used only for background NPCs the game data doesn't list (pedestrians such as
 "Lynetta"), where the name is all we have to go on.
 """
+import os
 
 # Common and traditional girls' names.  Add to this freely.
 FEMALE_NAMES = set("""
@@ -91,6 +92,40 @@ mayor senator reporter the old young
 """.split())
 
 
+# The 1990 US Census first names, which City of Heroes draws its walking
+# civilians' names from ("Marhta" and "Majorie" are on them, misspelled as in
+# the game): name -> (percent of women, percent of men).
+CENSUS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "census_first_names.txt")
+_census = None
+# Words on the Census lists that are more often an NPC's one-word title.
+NOT_CENSUS_NAMES = set("""
+alpha omega echo nova moon sun winter golden in page liberty america coral
+emerald fairy desire gale bell crystal jade ruby scarlet princess queen
+lady miss terra
+""".split())
+
+
+def census_gender(word):
+    """ "Marhta" -> "Female"; None when the Census lists don't have it."""
+    global _census
+    if _census is None:
+        _census = {}
+        try:
+            with open(CENSUS_FILE, encoding="utf-8") as handle:
+                for line in handle:
+                    if line.startswith("#") or not line.strip():
+                        continue
+                    name, female, male = line.split()
+                    _census[name.lower()] = (float(female), float(male))
+        except OSError:
+            pass
+    word = (word or "").strip().lower()
+    if word in NOT_CENSUS_NAMES or word not in _census:
+        return None
+    female, male = _census[word]
+    return "Female" if female > male else "Male"
+
+
 def looks_like_girls_name(name):
     """
     True when `name` is a single word that is, or is shaped like, a
@@ -114,6 +149,12 @@ def looks_like_girls_name(name):
     if not word.isalpha() or len(word) < 3:
         return False
 
+    if word in NOT_NAMES:
+        return False
+    # a walking civilian: the Census lists say which it more often is
+    census = census_gender(word)
+    if census:
+        return census == "Female"
     if word in FEMALE_NAMES:
         return True
     if word in MALE_NAMES or word in NOT_NAMES:

@@ -13,6 +13,7 @@ a = Analysis(
         ('sidekick.ico', '.'),
         ('cnv\\lib\\icons\\trash-2.png', 'cnv\\lib\\icons\\'),
         ('all_npcs.json', '.'),
+        ('cnv\\lib\\census_first_names.txt', 'cnv\\lib'),
     ],
     datas=[
         ('cnv\\effects\\*', 'cnv\\effects\\'),
